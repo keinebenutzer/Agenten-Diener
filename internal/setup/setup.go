@@ -285,7 +285,10 @@ func WriteConfigSkeleton(path string) (bool, error) {
 	return true, nil
 }
 
-// RenderUnit liefert den Text der systemd --user-Unit.
+// RenderUnit liefert den Text der systemd --user-Unit. Restart=always
+// (Task 18): self_restart beendet den Daemon selbst mit Exit 0 — der
+// Supervisor holt ihn nach RestartSec=2 zurueck. Restart=on-failure
+// wuerde den sauberen Exit NICHT zurueckholen.
 func RenderUnit() string {
 	return `[Unit]
 Description=Agenten-Diener Daemon
@@ -293,8 +296,8 @@ After=default.target
 
 [Service]
 ExecStart=%h/.local/bin/agenten-diener --config %h/.agenten-diener/config.json
-Restart=on-failure
-RestartSec=5
+Restart=always
+RestartSec=2
 
 [Install]
 WantedBy=default.target
@@ -356,6 +359,7 @@ func Install(cfg *config.Config, selfExe, cfgPath string) int {
 		failed = true
 	} else {
 		fmt.Printf("install: Unit geschrieben: %s\n", unitPath)
+		fmt.Println("WICHTIG nach Upgrade: bestehende Units haben noch Restart=on-failure — die haelt den Daemon nach einem self_restart (Exit 0) NICHT oben. Nach jedem Binary-Upgrade dieses setup --install ERNEUT ausfuehren (schreibt die Unit mit Restart=always + RestartSec=2 neu), BEVOR self_restart genutzt wird.")
 	}
 	if err := runLoud("systemctl", "--user", "daemon-reload"); err != nil {
 		fmt.Fprintf(os.Stderr, "INSTALL-FEHLER daemon-reload: %v\n", err)

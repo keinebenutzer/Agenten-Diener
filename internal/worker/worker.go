@@ -58,7 +58,17 @@ type ResultView struct {
 	Cleanup    string `json:"cleanup"`
 	LogPath    string `json:"log_path"`
 	FinishedAt string `json:"finished_at"`
+	// StdoutTail ist das Ende der Logdatei (letzte 4096 Bytes,
+	// rune-sicher geschnitten): der Agent sieht die Ausgabe ohne
+	// Second-Hop file_fetch. Das Feld ist IMMER im JSON — bei fehlender
+	// oder unlesbarer Logdatei ein leerer String (laut geloggt).
+	StdoutTail string `json:"stdout_tail"`
+	// StdoutTruncated meldet, ob mehr als die Tail-Grenze verworfen wurde.
+	StdoutTruncated bool `json:"stdout_truncated"`
 }
+
+// tailBytes ist die Grenze des eingebetteten Log-Tails (Task 15).
+const tailBytes = 4096
 
 // WriteResult schreibt das Ergebnis atomic nach <base>/<jobID>.json: erst
 // in eine Temp-Datei, dann per Rename. Beobachter sehen nie eine halbe
@@ -66,6 +76,18 @@ type ResultView struct {
 func WriteResult(base, jobID string, r ResultView) error {
 	if jobID == "" {
 		return errors.New("worker: WriteResult: jobID ist leer")
+	}
+	// stdout_tail: das Ende der Logdatei wandert mit ins Ergebnis —
+	// kein Second-Hop file_fetch fuer den Agenten. Das Feld ist IMMER
+	// da; fehlt oder ist die Logdatei unlesbar, bleibt es leer und der
+	// Fehler wird laut auf stderr gemeldet (kein stilles Weglassen).
+	if r.LogPath != "" {
+		tail, truncated, tailErr := TailLast(r.LogPath, tailBytes)
+		if tailErr != nil {
+			fmt.Fprintf(os.Stderr, "worker: Job %s: stdout_tail: %v\n", jobID, tailErr)
+		}
+		r.StdoutTail = tail
+		r.StdoutTruncated = truncated && tailErr == nil
 	}
 	if err := os.MkdirAll(base, 0o755); err != nil {
 		return fmt.Errorf("worker: Outbox-Verzeichnis %q nicht anlegbar: %w", base, err)
@@ -111,9 +133,50 @@ type Worker struct {
 	maxConcurrency int
 	paused         atomic.Bool // Pause: die Pumpe nimmt nichts mehr an.
 
+	mu        sync.Mutex
+	running   map[string]*liveJob // In-Memory-Handles: gerade laufende Jobs.
+	wg        sync.WaitGroup
+	shutdown  ShutdownFunc // Exit-Hook (von main verdrahtet).
+	restartMu sync.Mutex
+	restart   *restartPlan // laufende self_restart-Anforderung (Task 18).
+}
+
+// ShutdownFunc ist der injectierbare Exit-Hook des self_restart (Task 18):
+// main setzt hier den echten Exit (os.Exit(0)) hinein — ein Test setzt
+// stattdessen einen Recorder ein, der den Aufruf nur notiert. Der Hook
+// feuert, NACHDEM das eigene Ergebnis des anfordernden Jobs in der
+// Outbox steht und das Journal geschrieben ist.
+type ShutdownFunc func(reason string, drained int, note string)
+
+// restartPlan ist eine laufende self_restart-Anforderung: Pause ist
+// aktiv, der Drain-Goroutine schliesst done, sobald das Drain-Fenster
+// um ist. Das Ergebnis liegt unter mu — BEIDE Wartenden (Request und
+// fireSelfRestart) lesen es, keiner darf es dem anderen wegnehmen.
+// abbruch wird von brichSelfRestartAb geschlossen (Fix-Runde Task 18):
+// der Drain endet dann sofort, statt sein Fenster auszusitzen.
+type restartPlan struct {
+	jobID   string
+	reason  string
 	mu      sync.Mutex
-	running map[string]*liveJob // In-Memory-Handles: gerade laufende Jobs.
-	wg      sync.WaitGroup
+	outcome drainOutcome
+	done    chan struct{} // geschlossen, sobald outcome steht
+	abbruch chan struct{} // geschlossen, sobald die Anforderung verworfen ist
+}
+
+// ergebnis wartet auf das Drain-Ende und liest das Ergebnis.
+func (p *restartPlan) ergebnis() drainOutcome {
+	<-p.done
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.outcome
+}
+
+// drainOutcome ist das Ergebnis des Drains: drained = Zahl der
+// laufenden Jobs, die im Fenster fertig wurden; note ist leer oder die
+// laute Meldung, dass das Fenster abgelaufen ist.
+type drainOutcome struct {
+	drained int
+	note    string
 }
 
 // liveJob ist der In-Memory-Handle eines laufenden Jobs. Der
@@ -278,7 +341,7 @@ func (w *Worker) Reaper() error {
 			errs = append(errs, fmt.Errorf("worker: Reaper: Job %s: %w", job.JobID, err))
 			continue
 		}
-		if err := w.protokolliere(job.AgentID, job.JobID, "failed", -1, "", detail, job.LogPath); err != nil {
+		if _, err := w.protokolliere(job.AgentID, job.JobID, "failed", -1, "", detail, job.LogPath); err != nil {
 			errs = append(errs, fmt.Errorf("worker: Reaper: Job %s: %w", job.JobID, err))
 		}
 	}
@@ -371,6 +434,11 @@ func (w *Worker) execute(job *store.JobRecord, live *liveJob) {
 	defer func() {
 		if r := recover(); r != nil {
 			w.beenden(job, "failed", "failed", -1, "", fmt.Sprintf("Faehigkeit %q ist gepanict: %v", job.Capability, r), job.LogPath)
+			// Fix-Runde Task 18: die Panik ist ein Escape-Pfad aus dem
+			// self_restart-Ablauf — ohne Verwerfen bliebe w.restart
+			// gesetzt und die Pause ewig stehen (Dauer-Stall). Laut
+			// verwerfen, Pause aufheben, der Diener bleibt arbeitsfaehig.
+			w.brichSelfRestartAb(job.JobID, "Faehigkeit ist gepanict — Restart-Anforderung verworfen")
 		}
 	}()
 
@@ -383,8 +451,10 @@ func (w *Worker) execute(job *store.JobRecord, live *liveJob) {
 	}
 	runCtx := w.run
 	runCtx.ActorID = job.AgentID
+	runCtx.JobID = job.JobID
 	runCtx.Sup = &handleTracker{Backend: w.sup, w: w, live: live}
 	runCtx.Journal = w.j
+	runCtx.SelfRestart = w.RequestSelfRestart
 	res, err := faehigkeit.Handle(json.RawMessage(job.PayloadJSON), runCtx)
 
 	// Cancel-Wunsch hat Vorrang vor jeder Fehler-/Timeout-Deutung: das
@@ -399,6 +469,10 @@ func (w *Worker) execute(job *store.JobRecord, live *liveJob) {
 			res = &registry.Result{}
 		}
 		w.beenden(job, "cancelled", "cancelled", res.ExitCode, cancelCleanup, "cancelled per API", res.LogPath)
+		// Fix-Runde Task 18: ein Cancel waehrend des Drains ist der
+		// zweite Escape-Pfad — ohne Verwerfen bliebe w.restart gesetzt
+		// und die Pause ewig stehen. Laut verwerfen, Pause aufheben.
+		w.brichSelfRestartAb(job.JobID, "anfordernder Job wurde waehrend des Drains abgebrochen (Cancel) — Restart-Anforderung verworfen")
 		return
 	}
 	if err != nil {
@@ -424,27 +498,40 @@ func (w *Worker) execute(job *store.JobRecord, live *liveJob) {
 		// Unverifiziertes Cleanup wird nie verschluckt.
 		detail = strings.TrimSpace(detail + " cleanup: " + string(res.Cleanup))
 	}
-	w.beenden(job, state, status, res.ExitCode, res.Cleanup, detail, res.LogPath)
+	view := w.beenden(job, state, status, res.ExitCode, res.Cleanup, detail, res.LogPath)
+	// self_restart (Task 18): gehoert das soeben abgeschlossene
+	// Ergebnis zu einer Restart-Anforderung, feuert JETZT der Exit-Hook
+	// — Outbox und Journal stehen schon (Reihenfolge ist der Punkt).
+	// Fix-Runde: der Exit ist zusaetzlich an den Outbox-Schrieb
+	// gekoppelt (siehe fireSelfRestart); die View kommt aus beenden.
+	w.fireSelfRestart(job.JobID, view)
 }
 
 // beenden nagelt den Endzustand per CAS (running->state) fest und
 // protokolliert Journal + Outbox. Ein abgelehnter CAS (fremder Eingriff,
 // z. B. ein Cancel) ist laut, ueberschreibt aber nichts — Journal und
-// Outbox bleiben dann ungeschrieben, der Ist-Zustand gilt.
-func (w *Worker) beenden(job *store.JobRecord, state, status string, exitCode int, cleanup supervisor.CleanupStatus, detail, logPath string) {
+// Outbox bleiben dann ungeschrieben, der Ist-Zustand gilt. Rueckgabe ist
+// die gebaute Ergebnis-Ansicht (nil bei abgelehntem CAS) — fireSelfRestart
+// braucht sie fuer den Outbox-Gate (Fix-Runde Task 18).
+func (w *Worker) beenden(job *store.JobRecord, state, status string, exitCode int, cleanup supervisor.CleanupStatus, detail, logPath string) *ResultView {
 	if err := w.st.UpdateState(job.JobID, "running", state); err != nil {
 		fmt.Fprintf(os.Stderr, "worker: Job %s: Endzustand %q nicht setzbar: %v\n", job.JobID, state, err)
-		return
+		return nil
 	}
-	if err := w.protokolliere(job.AgentID, job.JobID, status, exitCode, cleanup, detail, logPath); err != nil {
+	view, err := w.protokolliere(job.AgentID, job.JobID, status, exitCode, cleanup, detail, logPath)
+	if err != nil {
 		fmt.Fprintf(os.Stderr, "worker: Job %s: Protokollierung: %v\n", job.JobID, err)
 	}
+	return view
 }
 
 // protokolliere schreibt das Journal-Event (Kind job_done, Detail mit
 // Status und Cleanup) und die Outbox-Datei. Der Zustand ist schon per CAS
-// gesetzt; hier geht es nur um Sichtbarmachung.
-func (w *Worker) protokolliere(agentID, jobID, status string, exitCode int, cleanup supervisor.CleanupStatus, detail, logPath string) error {
+// gesetzt; hier geht es nur um Sichtbarmachung. Rueckgabe ist die gebaute
+// Ergebnis-Ansicht — sie wird auch bei fehlgeschlagenem Schrieb geliefert
+// (der Wiederhol-Schrieb im self_restart-Gate arbeitet mit demselben
+// Inhalt); der Fehler geht daneben an den Rufer.
+func (w *Worker) protokolliere(agentID, jobID, status string, exitCode int, cleanup supervisor.CleanupStatus, detail, logPath string) (*ResultView, error) {
 	cleanupText := string(cleanup)
 	if cleanupText == "" {
 		cleanupText = "n/a"
@@ -458,17 +545,18 @@ func (w *Worker) protokolliere(agentID, jobID, status string, exitCode int, clea
 	}); err != nil {
 		errs = append(errs, fmt.Errorf("journal %q: %w", jobID, err))
 	}
-	if err := WriteResult(w.outbox, jobID, ResultView{
+	view := &ResultView{
 		Status:     status,
 		ExitCode:   exitCode,
 		Detail:     detail,
 		Cleanup:    cleanupText,
 		LogPath:    logPath,
 		FinishedAt: time.Now().Format(time.RFC3339),
-	}); err != nil {
+	}
+	if err := WriteResult(w.outbox, jobID, *view); err != nil {
 		errs = append(errs, err)
 	}
-	return errors.Join(errs...)
+	return view, errors.Join(errs...)
 }
 
 // forget nimmt einen Job aus den In-Memory-Handles.
@@ -576,7 +664,7 @@ func (w *Worker) cancelNotRunning(jobID string) (supervisor.CleanupStatus, error
 			return "", err
 		}
 		detail := "cancelled per API, bevor die Pumpe den Job annahm"
-		if err := w.protokolliere(rec.AgentID, jobID, "cancelled", -1, supervisor.CleanupStatus(cleanupNoProcess), detail, rec.LogPath); err != nil {
+		if _, err := w.protokolliere(rec.AgentID, jobID, "cancelled", -1, supervisor.CleanupStatus(cleanupNoProcess), detail, rec.LogPath); err != nil {
 			fmt.Fprintf(os.Stderr, "worker: Cancel %s: Protokollierung: %v\n", jobID, err)
 		}
 		return supervisor.CleanupStatus(cleanupNoProcess), nil
@@ -591,3 +679,207 @@ func (w *Worker) cancelNotRunning(jobID string) (supervisor.CleanupStatus, error
 // (<base>/outbox/<job_id>.json) — die API bettet sie bei terminalen
 // Jobs in GET /jobs/{id} ein.
 func (w *Worker) OutboxDir() string { return w.outbox }
+
+// SetShutdown verdrahtet den Exit-Hook des self_restart (Task 18). main
+// setzt hier den echten Exit hinein (os.Exit(0) — der Supervisor, also
+// systemd mit Restart=always, holt den Daemon zurueck); Tests setzen
+// einen Recorder. Der Hook feuert NACH Outbox und Journal.
+func (w *Worker) SetShutdown(fn ShutdownFunc) {
+	w.restartMu.Lock()
+	w.shutdown = fn
+	w.restartMu.Unlock()
+}
+
+// RequestSelfRestart ist die Verdrahtung hinter RunCtx.SelfRestart
+// (Task 18): Ablauf ist
+//  1. Annahme neuer Jobs stoppen (Pause — queued bleibt queued und wird
+//     nach dem Neustart angenommen),
+//  2. Journal-Eintrag mit Akteur: "self_restart eingeleitet (reason=…)",
+//  3. Drain: laufende Jobs zu Ende warten, hoechstens drainSec Sekunden
+//     (Default 30, gueltig 1..300 — doppelt geprueft, laut),
+//  4. Rueckgabe an die Capability; deren Ergebnis schreibt der Worker
+//     danach ZUERST in die Outbox, dann feuert fireSelfRestart den Hook.
+//
+// drainSec ausserhalb 1..300 ist ein lauter Fehler.
+func (w *Worker) RequestSelfRestart(jobID, reason string, drainSec int) (int, string, error) {
+	if drainSec < 1 || drainSec > 300 {
+		return 0, "", fmt.Errorf("worker: self_restart: drain_sec=%d abgelehnt — erlaubt ist 1..300", drainSec)
+	}
+	if jobID == "" {
+		return 0, "", fmt.Errorf("worker: self_restart: jobID ist leer")
+	}
+	// Journal mit Akteur (der anfordernde Agent), BEVOR irgendwas faellt.
+	actor := ""
+	if rec, err := w.st.Get(jobID); err == nil {
+		actor = rec.AgentID
+	}
+	if err := w.j.Append(journal.Event{
+		Kind:    "self_restart",
+		ActorID: actor,
+		JobID:   jobID,
+		Detail:  fmt.Sprintf("self_restart eingeleitet (reason=%s, drain_sec=%d)", reason, drainSec),
+	}); err != nil {
+		return 0, "", fmt.Errorf("worker: self_restart: Journal-Eintrag fehlgeschlagen: %w", err)
+	}
+	// 1) Nichts mehr annehmen. Laufende Jobs werden nicht angefasst.
+	w.Pause()
+	plan := &restartPlan{jobID: jobID, reason: reason, done: make(chan struct{}), abbruch: make(chan struct{})}
+	w.restartMu.Lock()
+	if w.restart != nil {
+		w.restartMu.Unlock()
+		return 0, "", fmt.Errorf("worker: self_restart: es laeuft bereits eine Restart-Anforderung (Job %s)", w.restart.jobID)
+	}
+	w.restart = plan
+	w.restartMu.Unlock()
+	go w.drainen(plan, drainSec)
+	out := plan.ergebnis()
+	return out.drained, out.note, nil
+}
+
+// drainen wartet auf die UEBRIGEN laufenden Jobs (der anfordernde Job
+// selbst ist noch running — er blockiert ja hier) bis zum Fenster-Ende.
+// drainSec abgelaufen: Exit trotzdem, mit lauter note (drained-Zaehler
+// und Rest im Detail, nie still).
+func (w *Worker) drainen(plan *restartPlan, drainSec int) {
+	deadline := time.Now().Add(time.Duration(drainSec) * time.Second)
+	w.mu.Lock()
+	startOthers := len(w.running) - 1 // der anfordernde Job selbst zaehlt nicht
+	w.mu.Unlock()
+	for {
+		select {
+		case <-plan.abbruch:
+			// Anforderung verworfen (Cancel/Panik/Outbox-Gate): der
+			// Drain endet sofort; die Wartenden bekommen eine laute
+			// note, kein stilles Schweigen.
+			plan.mu.Lock()
+			plan.outcome = drainOutcome{drained: 0, note: "self_restart abgebrochen — Drain vorzeitig beendet"}
+			plan.mu.Unlock()
+			close(plan.done)
+			return
+		default:
+		}
+		w.mu.Lock()
+		others := len(w.running) - 1
+		w.mu.Unlock()
+		if others <= 0 {
+			plan.mu.Lock()
+			plan.outcome = drainOutcome{drained: startOthers}
+			plan.mu.Unlock()
+			close(plan.done)
+			return
+		}
+		if !time.Now().Before(deadline) {
+			note := fmt.Sprintf("drain-Fenster von %ds abgelaufen, %d Job(s) liefen noch — Diener beendet sich trotzdem", drainSec, others)
+			fmt.Fprintf(os.Stderr, "worker: self_restart: %s\n", note)
+			plan.mu.Lock()
+			plan.outcome = drainOutcome{drained: startOthers - others, note: note}
+			plan.mu.Unlock()
+			close(plan.done)
+			return
+		}
+		select {
+		case <-plan.abbruch:
+			continue // naechster Schleifendurchlauf faengt den Abbruch ein.
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+}
+
+// brichSelfRestartAb verwirft eine laufende Restart-Anforderung laut
+// (Fix-Runde Task 18): Journal-Eintrag mit Akteur, Pause aufheben, Plan
+// weg — der Diener nimmt ab dem naechsten Pump-Lauf wieder Arbeit an.
+// Aufgerufen aus jedem Escape-Pfad, der sonst einen Dauer-Stall haette:
+// Cancel waehrend des Drains, Panik der Faehigkeit, gescheiterter
+// Outbox-Schrieb im fireSelfRestart. Gehoert die Anforderung einem
+// anderen Job, tut sie nichts.
+func (w *Worker) brichSelfRestartAb(jobID, grund string) {
+	w.restartMu.Lock()
+	plan := w.restart
+	if plan != nil && plan.jobID == jobID {
+		w.restart = nil
+	} else {
+		plan = nil
+	}
+	w.restartMu.Unlock()
+	if plan == nil {
+		return
+	}
+	close(plan.abbruch)
+	actor := ""
+	if rec, err := w.st.Get(jobID); err == nil {
+		actor = rec.AgentID
+	}
+	detail := fmt.Sprintf("self_restart abgebrochen: %s — Diener nimmt weiter Arbeit an", grund)
+	if err := w.j.Append(journal.Event{
+		Kind:    "self_restart",
+		ActorID: actor,
+		JobID:   jobID,
+		Detail:  detail,
+	}); err != nil {
+		fmt.Fprintf(os.Stderr, "worker: self_restart: Abbruch-Journal fuer Job %s: %v\n", jobID, err)
+	}
+	fmt.Fprintf(os.Stderr, "worker: self_restart: %s\n", detail)
+	w.Resume()
+}
+
+// fireSelfRestart prueft nach einem abgeschlossenen Job, ob dessen
+// Ergebnis zu einer Restart-Anforderung gehoert. Wenn ja: auf das
+// Drain-Ende warten (es ist schon da — die Capability kehrt erst nach
+// dem Drain zurueck), dann den Outbox-Gate (Fix-Runde Task 18): der
+// Exit feuert nur, wenn das eigene Ergebnis fluechtlingsfest in der
+// Outbox steht — der Schrieb wird bis zu 3-mal mit 1 s Abstand
+// wiederholt. Schlägt er endgueltig fehl, wird die Anforderung laut
+// verworfen (Journal, Resume, Plan weg) und NICHT beendet — kein
+// verlorenes Ergebnis durch einen Daemon-Exit. Ohne Hook (Tests ohne
+// Verdrahtung) bleibt es bei einer lauten Zeile auf stderr — nie still.
+func (w *Worker) fireSelfRestart(jobID string, view *ResultView) {
+	w.restartMu.Lock()
+	plan := w.restart
+	mine := plan != nil && plan.jobID == jobID
+	w.restartMu.Unlock()
+	if !mine {
+		return
+	}
+	out := plan.ergebnis()
+	// Outbox-Gate VOR dem Verwerfen: brichSelfRestartAb braucht den
+	// noch stehenden Plan (Journal, Resume, Verwerfen) — wird er schon
+	// hier genillt, verlaefe der Abbruch still.
+	if !w.outboxFest(jobID, view) {
+		w.brichSelfRestartAb(jobID, "Ergebnis nicht fluechtlingsfest — Outbox-Schrieb schlug auch nach 3 Versuchen fehl; Exit unterblieben")
+		return
+	}
+	w.restartMu.Lock()
+	w.restart = nil
+	hook := w.shutdown
+	w.restartMu.Unlock()
+	if hook == nil {
+		fmt.Fprintf(os.Stderr, "worker: self_restart: kein Shutdown-Hook gesetzt — Exit unterblieben (reason=%q drained=%d %s)\n", plan.reason, out.drained, out.note)
+		return
+	}
+	hook(plan.reason, out.drained, out.note)
+}
+
+// outboxFest ist der Outbox-Gate des self_restart-Exits (Fix-Runde
+// Task 18): das Ergebnis des anfordernden Jobs wird bis zu 3-mal (1 s
+// Abstand) in die Outbox geschrieben; der erste Erfolg genuegt (der
+// Schrieb ist idempotent — Rename ueberschreibt vollstaendig). Ohne
+// Ergebnis-Ansicht (CAS fehlgeschlagen, nichts gebaut) gilt das
+// Ergebnis als nicht fluechtlingsfest.
+func (w *Worker) outboxFest(jobID string, view *ResultView) bool {
+	if view == nil {
+		fmt.Fprintf(os.Stderr, "worker: self_restart: Job %s: keine Ergebnis-Ansicht (CAS fehlgeschlagen) — Exit verweigert\n", jobID)
+		return false
+	}
+	var err error
+	for versuch := 1; versuch <= 3; versuch++ {
+		if versuch > 1 {
+			time.Sleep(1 * time.Second)
+		}
+		if err = WriteResult(w.outbox, jobID, *view); err == nil {
+			return true
+		}
+		fmt.Fprintf(os.Stderr, "worker: self_restart: Job %s: Outbox-Schrieb Versuch %d/3 fehlgeschlagen: %v\n", jobID, versuch, err)
+	}
+	fmt.Fprintf(os.Stderr, "worker: self_restart: Job %s: Ergebnis nicht fluechtlingsfest (%v) — Exit verweigert\n", jobID, err)
+	return false
+}

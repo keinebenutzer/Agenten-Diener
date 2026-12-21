@@ -140,6 +140,8 @@ func runDaemon(cfg *config.Config) int {
 		caps.FileFetch(),
 		caps.GPUStatus(),
 		caps.JournalQuery(),
+		caps.SelfRestart(),
+		caps.UpdateStage(),
 	} {
 		if err := reg.Register(c); err != nil {
 			log.Fatalf("FEHLER Registry: %v", err)
@@ -180,6 +182,14 @@ func runDaemon(cfg *config.Config) int {
 		DefaultTimeoutSec: cfg.JobDefaultTimeoutSec,
 	}
 	w := worker.New(st, reg, sup, j, runCtx, cfg.MaxConcurrency)
+	// self_restart (Task 18): der ECHTE Exit lebt hier, nicht in der
+	// Capability — der Hook feuert, nachdem Outbox und Journal des
+	// anfordernden Jobs geschrieben sind. systemd (Restart=always,
+	// RestartSec=2) holt den Daemon zurueck.
+	w.SetShutdown(func(reason string, drained int, note string) {
+		log.Printf("self_restart: beende mich selbst (reason=%q drained=%d %s) — der Supervisor holt mich zurueck", reason, drained, note)
+		os.Exit(0)
+	})
 
 	// Unterbrechungs-Protokoll: alte lauffaellige Jobs bereinigen und als
 	// interrupted melden, bevor die Pumpe anlaeuft. Fehler hier sind laut,
@@ -321,13 +331,31 @@ func tokenHash(token string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// resolveAdminToken liest einen Token aus einer Datei, trimmt das
+// Whitespace an den Enden und verlangt 32..512 Zeichen. Fehlermeldungen
+// enthalten nie den Token selbst.
+func resolveAdminToken(pfad string) (string, bool, error) {
+	raw, err := os.ReadFile(pfad)
+	if err != nil {
+		return "", false, fmt.Errorf("Token-Datei %q nicht lesbar: %w", pfad, err)
+	}
+	token := strings.TrimSpace(string(raw))
+	if n := len(token); n < 32 || n > 512 {
+		return "", false, fmt.Errorf("Token-Datei %q: Token hat nach Trim %d Zeichen, verlangt sind 32..512", pfad, n)
+	}
+	return token, true, nil
+}
+
 // adminAddAgent legt einen Agenten an, generiert seinen Token und gibt
-// ihn EINMAL auf stdout aus (Warnung auf stderr).
+// ihn EINMAL auf stdout aus (Warnung auf stderr). Mit --token-file wird
+// stattdessen der feste Token aus der Datei verwendet (nur der Pfad
+// erscheint in der Ausgabe, nie der Token selbst).
 func adminAddAgent(args []string) int {
 	fs := flag.NewFlagSet("admin add-agent", flag.ContinueOnError)
 	agentID := fs.String("agent-id", "", "Agent-ID (Pflicht)")
 	agentType := fs.String("type", "", "Agent-Typ (Pflicht)")
 	host := fs.String("host", "", "Quell-Host des Agenten (Pflicht)")
+	tokenFile := fs.String("token-file", "", "Datei mit festem Token (32..512 Zeichen nach Trim); statt neuem Zufalls-Token")
 	dbFlag := adminDBFlag(fs)
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -352,10 +380,10 @@ func adminAddAgent(args []string) int {
 	}
 	defer st.Close()
 
-	token, err := newToken()
+	token, fromFile, err := resolveAdminTokenChoice(*tokenFile)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "diener admin add-agent: %v\n", err)
-		return 1
+		return 2
 	}
 	agent := &store.Agent{
 		AgentID:    *agentID,
@@ -369,10 +397,26 @@ func adminAddAgent(args []string) int {
 		return 1
 	}
 
+	if fromFile {
+		fmt.Fprintf(os.Stderr, "Token aus %s gesetzt.\n", *tokenFile)
+		fmt.Fprintf(os.Stderr, "Agent %q angelegt (DB: %s).\n", *agentID, dbPath)
+		return 0
+	}
 	fmt.Printf("Token: %s\n", token)
 	fmt.Fprintf(os.Stderr, "WARNUNG: Token-*** jetzt sicher ablegen — er wird nur EINMAL angezeigt; gespeichert ist allein der SHA-256-Hash.\n")
 	fmt.Fprintf(os.Stderr, "Agent %q angelegt (DB: %s).\n", *agentID, dbPath)
 	return 0
+}
+
+// resolveAdminTokenChoice: ohne Datei neuer Zufalls-Token, mit Datei der
+// feste Token aus resolveAdminToken.
+func resolveAdminTokenChoice(tokenFile string) (string, bool, error) {
+	if tokenFile == "" {
+		tok, err := newToken()
+		return tok, false, err
+	}
+	tok, _, err := resolveAdminToken(tokenFile)
+	return tok, true, err
 }
 
 // adminRotateToken rotates den Token eines Agenten und gibt den neuen
@@ -380,6 +424,7 @@ func adminAddAgent(args []string) int {
 func adminRotateToken(args []string) int {
 	fs := flag.NewFlagSet("admin rotate-token", flag.ContinueOnError)
 	agentID := fs.String("agent-id", "", "Agent-ID (Pflicht)")
+	tokenFile := fs.String("token-file", "", "Datei mit festem Token (32..512 Zeichen nach Trim); statt neuem Zufalls-Token")
 	dbFlag := adminDBFlag(fs)
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -404,16 +449,21 @@ func adminRotateToken(args []string) int {
 	}
 	defer st.Close()
 
-	token, err := newToken()
+	token, fromFile, err := resolveAdminTokenChoice(*tokenFile)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "diener admin rotate-token: %v\n", err)
-		return 1
+		return 2
 	}
 	if err := st.RotateToken(*agentID, tokenHash(token)); err != nil {
 		fmt.Fprintf(os.Stderr, "diener admin rotate-token: %v\n", err)
 		return 1
 	}
 
+	if fromFile {
+		fmt.Fprintf(os.Stderr, "Token aus %s gesetzt.\n", *tokenFile)
+		fmt.Fprintf(os.Stderr, "Token fuer Agent %q rotiert (DB: %s).\n", *agentID, dbPath)
+		return 0
+	}
 	fmt.Printf("Token: %s\n", token)
 	fmt.Fprintf(os.Stderr, "WARNUNG: Token-*** jetzt sicher ablegen — er wird nur EINMAL angezeigt; gespeichert ist allein der SHA-256-Hash.\n")
 	fmt.Fprintf(os.Stderr, "Token fuer Agent %q rotiert (DB: %s).\n", *agentID, dbPath)

@@ -43,6 +43,16 @@ type RunCtx struct {
 	// Aufrufer; der Worker fuellt den Wert (Default 3600, Config:
 	// job_default_timeout_sec).
 	DefaultTimeoutSec int
+	// JobID ist die ID des gerade laufenden Jobs (der Worker fuellt sie
+	// pro Job); bei direkten Aufrufen ohne Worker bleibt sie leer.
+	JobID string
+	// SelfRestart wird vom Worker verdrahtet (nur self_restart): er
+	// pausiert die Annahme, drainiert die laufenden Jobs und kehrt erst
+	// zurueck, wenn das Drain-Fenster um ist — das Ergebnis des
+	// anfordernden Jobs landet danach als ERSTES in der Outbox, dann
+	// feuert der Exit-Hook (os.Exit(0) lebt in main, nicht hier). nil
+	// (direkter Aufruf, Tests ohne Worker) ist ein lauter Fehler.
+	SelfRestart func(jobID, reason string, drainSec int) (drained int, note string, err error)
 }
 
 // Capability ist eine registrierte Faehigkeit. Validate lehnt

@@ -169,7 +169,8 @@ func TestRenderUnit(t *testing.T) {
 	for _, want := range []string{
 		"[Unit]",
 		"[Service]",
-		"Restart=on-failure",
+		"Restart=always",
+		"RestartSec=2",
 		"ExecStart=%h/.local/bin/agenten-diener --config %h/.agenten-diener/config.json",
 		"[Install]",
 		"WantedBy=default.target",

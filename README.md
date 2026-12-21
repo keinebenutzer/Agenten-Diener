@@ -112,3 +112,73 @@ Manipuliertes laut in `inbox/rejected/` ab. Signieren mit
   Startzeit-Gate (PID-Recycling-Schutz) getötet.
 - Auth: statisches Token pro Agent; optional Ed25519-signierte Aufträge mit
   Herkunftsprüfung.
+
+## Agenten-Werkzeuge: diener-cli und diener-mcp
+
+`diener-cli` ist das Werkzeug fuer Agenten, die Flotte zu bedienen
+(mehrsprachig nutzbar, keine Abhaengigkeiten):
+
+```
+diener-cli --config fleet.json --agent hermes submit --host H --cap exec \
+    --argv '["make","-j4"]' --project bau --wait
+diener-cli ... wait --host H JOBID        # an laufendem Auftrag andocken
+diener-cli ... status|cancel --host H JOBID
+diener-cli ... jobs --host H [--status done] [--project P]
+diener-cli ... caps --host H              # Faehigkeiten eines Dieners
+diener-cli ... fleet                      # Health aller Hosts
+```
+
+Exit-Codes: 0 done, 1 Job endete nicht erfolgreich, 2 Infrastruktur-/
+Benutzungsfehler (laut, mit Host/Kontext). Fleet-Config: `{"hosts":
+{"name":"http://host:8471"}, "token_dir": "~/.agenten-diener-token"}`.
+
+`diener-mcp` ist ein duenner MCP-Server (stdio, JSON-RPC 2.0) darueber:
+dieselben sieben Werkzeuge (`submit`, `wait`, `status`, `cancel`, `jobs`,
+`caps`, `fleet`) fuer Agenten mit MCP-Unterstuetzung. Er enthaelt keine
+eigene Logik — jeder Aufruf laeuft durch die CLI, Fehler und Exit-Codes
+sind identisch (`isError` im Ergebnis). Start:
+
+```
+diener-mcp --config fleet.json --agent hermes
+```
+
+### Dem Agenten beibringen
+
+Zwei Wege, beide kombinierbar:
+
+**1. CLI-Weg (funktioniert mit jedem Agenten, der Shell-Befehle kennt).**
+Baue beide Binarys (`go build -o diener-cli ./cmd/diener-cli`,
+`go build -o diener-mcp ./cmd/diener-mcp`) und lege `diener-cli` auf den
+`PATH` des Agenten. Fleet-Config und Token-Datei gehören dem Agenten-Namen,
+z. B.:
+
+```json
+// fleet.json
+{"hosts": {"rechner-a": "http://rechner-a:8471"},
+ "token_dir": "/home/user/.agenten-diener-token"}
+```
+
+Dann dem Agenten in seine Arbeitsanweisung (AGENTS.md, Systemprompt o. ä.)
+ein paar Zeilen geben — mehr braucht er nicht:
+
+> Aufträge laufen asynchron auf fernen Rechnern. Einreichen:
+> `diener-cli --config fleet.json --agent <name> submit --host H --cap exec
+> --argv '[...]' --wait`. Lange Aufträge ohne `--wait` einreichen und mit
+> `wait --host H JOBID` andocken. Was ein Rechner kann: `caps --host H`,
+> Gesundheit aller: `fleet`. Exit 0 = done, 1 = Job fehlgeschlagen,
+> 2 = Bedienfehler.
+
+**2. MCP-Weg (für Agenten mit MCP-Unterstützung).**
+`diener-mcp` in der MCP-Konfiguration des Agenten anmelden:
+
+```json
+{"mcpServers": {"agenten-diener": {
+  "command": "/home/user/bin/diener-mcp",
+  "args": ["--config", "/home/user/fleet.json", "--agent", "hermes"]
+}}}
+```
+
+Der Agent sieht dann `submit`, `wait`, `status`, `cancel`, `jobs`, `caps`
+und `fleet` als native Werkzeuge — inklusive Fehlermeldungen und
+Exit-Bewertung (`isError`). Beide Wege führen durch dieselbe CLI;
+Verhalten, Fehler und Token-Handhabung sind identisch.
