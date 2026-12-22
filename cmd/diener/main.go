@@ -60,6 +60,14 @@ func main() {
 			fmt.Fprintf(os.Stderr, "diener: HOME kann nicht gesetzt werden: %v\n", err)
 			os.Exit(1)
 		}
+		// Windows: os.UserHomeDir() liest USERPROFILE, nicht HOME —
+		// ohne dieses Setzende sucht der Daemon als Dienst (LocalSystem)
+		// seine Config in C:\WINDOWS\system32\config\systemprofile
+		// (Realbefund NSSM-Abnahme 22.12.).
+		if err := os.Setenv("USERPROFILE", *homeFlag); err != nil {
+			fmt.Fprintf(os.Stderr, "diener: USERPROFILE kann nicht gesetzt werden: %v\n", err)
+			os.Exit(1)
+		}
 	}
 
 	if args := flag.Args(); len(args) > 0 {
