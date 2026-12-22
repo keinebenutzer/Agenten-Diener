@@ -1,3 +1,5 @@
+//go:build linux
+
 package caps
 
 import (
@@ -89,7 +91,7 @@ func TestSelfRestartGateTabelle(t *testing.T) {
 				pfad = filepath.Join(t.TempDir(), "gibts-nicht")
 			}
 			mitGate(t, pfad, f.env)
-			err := pruefeSupervisorGate()
+			err := supervisorGate()
 			if f.sollErr == "" {
 				if err != nil {
 					t.Errorf("Gate: unerwarteter Fehler %v", err)
@@ -158,5 +160,35 @@ func TestSelfRestartHandleHookFehler(t *testing.T) {
 	run.SelfRestart = func(string, string, int) (int, string, error) { return 0, "", os.ErrPermission }
 	if _, err := SelfRestart().Handle(json.RawMessage(`{}`), run); err == nil {
 		t.Error("Hook-Fehler muss laut durchreichen")
+	}
+}
+
+// TestSupervisorGateWindowsMarker: auf Windows ist der Marker
+// DIENER_SUPERVISED=1 aus der Aufgaben-Aktion das Gate — ohne ihn ist
+// self_restart ein Selbstmord ohne Rueckholung und muss laut abgelehnt
+// werden. Die Regel ist neutral aufrufbar (getenv als Parameter).
+func TestSupervisorGateWindowsMarker(t *testing.T) {
+	env := map[string]string{}
+	if err := supervisorGateWindows(func(k string) string { return env[k] }); err == nil {
+		t.Error("ohne DIENER_SUPERVISED muss das Gate laut ablehnen")
+	} else if !strings.Contains(err.Error(), "DIENER_SUPERVISED") {
+		t.Errorf("Fehler muss den Marker nennen, kam: %v", err)
+	}
+	env["DIENER_SUPERVISED"] = "1"
+	if err := supervisorGateWindows(func(k string) string { return env[k] }); err != nil {
+		t.Errorf("mit DIENER_SUPERVISED=1 muss das Gate durchlassen, kam: %v", err)
+	}
+	env["DIENER_SUPERVISED"] = "0"
+	if err := supervisorGateWindows(func(k string) string { return env[k] }); err == nil {
+		t.Error("DIENER_SUPERVISED=0 ist kein Supervisor-Marker")
+	}
+}
+
+// TestSelfRestartExitCodeLinux: auf Linux exitet self_restart mit 0
+// (systemd Restart=always greift bei jedem Exit); der Windows-Wert 3
+// steht in der windows-Datei (RestartOnFailure braucht Exit != 0).
+func TestSelfRestartExitCodeLinux(t *testing.T) {
+	if SelfRestartExitCode != 0 {
+		t.Errorf("linux SelfRestartExitCode = %d, erwartet 0", SelfRestartExitCode)
 	}
 }

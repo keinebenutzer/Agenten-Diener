@@ -122,3 +122,34 @@ func TestValidateRejectsOutside(t *testing.T) {
 		}
 	})
 }
+
+// TestIsUnderCaseInsensitive: Windows-Volumina und -Namen sind
+// case-insensitive — C:\Users und c:\users sind dieselbe Wurzel.
+func TestIsUnderCaseInsensitive(t *testing.T) {
+	if !isUnder(`C:\Users\x`, `c:\users\X`, true) {
+		t.Error("case-insensitive: C:\\Users\\x muss unter c:\\users\\X liegen")
+	}
+	if isUnder(`C:\Users\x`, `c:\users\X`, false) {
+		t.Error("case-sensitiv (Linux-Regel): unterschiedliche Schreibweisen duerfen nicht matchen")
+	}
+	if !isUnder(`C:\Users\x\a`, `c:\users`, true) {
+		t.Error("tieferer Pfad muss unter der Wurzel liegen")
+	}
+	if isUnder(`C:\UsersX\a`, `c:\users`, true) {
+		t.Error("Praefix-Taeuschung (UsersX) darf nicht durchgehen")
+	}
+}
+
+// TestUNCAbgelehnt: UNC-Pfade (\\server\share) sind bis auf Weiteres
+// laut abgelehnt — auch gegen eine gleichnamige erlaubte Wurzel.
+// Netzfreigaben fuehren an der root-Chroot-Garantie vorbei.
+func TestUNCAbgelehnt(t *testing.T) {
+	err := ValidateAgainstRoots(`\\server\share\datei.txt`, []string{`\\server\share`})
+	if err == nil || !strings.Contains(err.Error(), "UNC") {
+		t.Errorf("UNC-Pfad muss mit UNC-Begruendung abgelehnt werden, kam: %v", err)
+	}
+	err = ValidateAgainstRoots(`C:\x`, []string{`\\server\share`})
+	if err == nil || !strings.Contains(err.Error(), "UNC") {
+		t.Errorf("UNC-Wurzel muss laut als konfigurationsfehler abgelehnt werden, kam: %v", err)
+	}
+}

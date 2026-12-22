@@ -1,8 +1,12 @@
+//go:build linux
+
 package supervisor
 
 import (
+	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 	"time"
@@ -181,5 +185,51 @@ func TestWaitAfterCancelReturnsKilled(t *testing.T) {
 	}
 	if code == 0 {
 		t.Fatal("Wait nach Cancel muss Killer-Exit-Code (!= 0) liefern")
+	}
+}
+
+// TestWaitNonZeroExitIsNoError: Regression (Betriebsbefund rechner-a 22.12.).
+// Ein regulaerer Exit ungleich 0 darf NICHT als Wait-Fehler durchkommen —
+// sonst deutet die caps-Schicht ihn als Capability-Fehler, der Worker
+// schreibt exit=-1 ohne LogPath und stdout_tail ist verloren.
+func TestWaitNonZeroExitIsNoError(t *testing.T) {
+	dir := t.TempDir()
+	b := NewSetpgid()
+	h, err := b.Start("exit-3", ExecSpec{
+		Argv:    []string{"/bin/sh", "-c", "echo fehlgeschlagen; exit 3"},
+		Dir:     dir,
+		LogPath: filepath.Join(dir, "exit3.log"),
+	})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	code, err := b.Wait(h)
+	if err != nil {
+		t.Fatalf("Wait bei Exit 3 darf kein Fehler sein, bekam: %v", err)
+	}
+	if code != 3 {
+		t.Fatalf("erwartet Exit 3, bekam %d", code)
+	}
+}
+
+// TestFinishResultExitError: die Uebersetzung direkt gepinnt — ExitError
+// mit Code >= 0 wird zu (code, nil); Nicht-ExitError bleibt Fehler.
+func TestFinishResultExitError(t *testing.T) {
+	cmd := exec.Command("/bin/sh", "-c", "exit 7")
+	waitErr := cmd.Run()
+	var ee *exec.ExitError
+	if !errors.As(waitErr, &ee) {
+		t.Fatalf("Testaufbau: kein ExitError bekommen: %v", waitErr)
+	}
+	code, err := finishResult(runResult{code: 7, err: waitErr})
+	if err != nil {
+		t.Fatalf("ExitError(7) als Wait-Fehler durchgelassen: %v", err)
+	}
+	if code != 7 {
+		t.Fatalf("erwartet 7, bekam %d", code)
+	}
+	sentinel := errors.New("echte Wait-Panne")
+	if _, err := finishResult(runResult{code: -1, err: sentinel}); err == nil {
+		t.Fatal("Nicht-ExitError muss Fehler bleiben")
 	}
 }

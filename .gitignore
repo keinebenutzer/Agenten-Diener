@@ -1,2 +1,6 @@
 .superpowers/
 /diener
+
+# Build-Artefakte des Windows-Installers (echtes Embed nur im Build)
+# (embed/agenten-diener.exe bleibt als Platzhalter getrackt; das Build-Script setzt ihn nach jedem Lauf zurueck)
+dist/

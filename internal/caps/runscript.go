@@ -65,14 +65,14 @@ func RunScript() *registry.Capability {
 			if info.IsDir() {
 				return nil, fmt.Errorf("script %q ist ein Verzeichnis, kein Script: %s", p.ScriptName, scriptPath)
 			}
-			if info.Mode()&0o111 == 0 {
-				return nil, fmt.Errorf("script %q ist nicht ausfuehrbar (%s, Mode %v) — bitte per separatem exec-Job chmod 0755 ausfuehren; das hier chmodt nicht", p.ScriptName, scriptPath, info.Mode().Perm())
+			if err := execBitCheck(p.ScriptName, scriptPath, info); err != nil {
+				return nil, err
 			}
 			dir, err := resolveDir(p, run)
 			if err != nil {
 				return nil, err
 			}
-			argv := append([]string{scriptPath}, p.Args...)
+			argv := append(interpreterPrefix(scriptPath), p.Args...)
 			return runAndClean(p, dir, argv, run)
 		},
 	}

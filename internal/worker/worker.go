@@ -238,22 +238,6 @@ func New(st *store.Store, reg *registry.Registry, sup supervisor.Backend, j *jou
 	return w
 }
 
-// maschineBootID liefert die Boot-ID dieses Maschinen-Boots aus
-// /proc/sys/kernel/random/boot_id. Sie ist ueber Daemomen-Neustarts
-// innerhalb eines Boots stabil — daran erkennen ClaimNextJob und
-// MarkInterruptedRunning ihre eigenen laufenden Jobs.
-func maschineBootID() string {
-	data, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
-	if err != nil {
-		panic(fmt.Sprintf("worker: Maschinen-Boot-ID nicht lesbar (/proc/sys/kernel/random/boot_id): %v", err))
-	}
-	id := strings.TrimSpace(string(data))
-	if id == "" {
-		panic("worker: Maschinen-Boot-ID ist leer")
-	}
-	return id
-}
-
 // Startup ist das Unterbrechungs-Protokoll: Zuerst wird fuer jeden
 // laufenden Job mit eigener Boot-ID der noch laufende alte Prozess
 // bereinigt (restartKill — cgroup.kill oder StartTicks-gate, siehe

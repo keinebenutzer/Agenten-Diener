@@ -1,6 +1,9 @@
+//go:build linux
+
 package setup
 
 import (
+	"encoding/xml"
 	"net"
 	"os"
 	"path/filepath"
@@ -178,5 +181,50 @@ func TestRenderUnit(t *testing.T) {
 		if !strings.Contains(unit, want) {
 			t.Errorf("Unit fehlt %q:\n%s", want, unit)
 		}
+	}
+}
+
+// TestRenderTaskXMLInhalt: die Windows-Aufgabe ist der Supervisor —
+// ONLOGON, RestartOnFailure PT1M, kein Timeout, Limited (der Daemon
+// braucht keine Admin-Rechte zum Laufen, nur die Anlage braucht sie).
+// Der Marker DIENER_SUPERVISED=1 kommt per cmd.exe in die Aktion —
+// Task-XML kennt kein EnvironmentVariable-Feld.
+func TestRenderTaskXMLInhalt(t *testing.T) {
+	exe := `C:\Program Files\agenten-diener\agenten-diener.exe`
+	body := RenderTaskXML(exe, `C:\Users\testmann`, `C:\Users\testmann\.agenten-diener`)
+	for _, want := range []string{
+		"<LogonTrigger>",
+		"<RestartOnFailure>",
+		"<Interval>PT1M</Interval>",
+		"<RunLevel>Limited</RunLevel>",
+		"DIENER_SUPERVISED=1",
+		"<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>",
+		"<MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>",
+		"<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>",
+		"agenten-diener",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("Task-XML fehlt: %s\n---\n%s", want, body)
+		}
+	}
+	// Parse-Rundflug: wohlgeformt und die Aktion trifft die exe.
+	var task struct {
+		Actions struct {
+			Exec struct {
+				Command          string `xml:"Command"`
+				Arguments        string `xml:"Arguments"`
+				WorkingDirectory string `xml:"WorkingDirectory"`
+			} `xml:"Exec"`
+		} `xml:"Actions"`
+	}
+	if err := xml.Unmarshal([]byte(body), &task); err != nil {
+		t.Fatalf("Task-XML nicht wohlgeformt: %v", err)
+	}
+	if task.Actions.Exec.Command != "cmd.exe" {
+		t.Errorf("Command = %q, erwartet cmd.exe", task.Actions.Exec.Command)
+	}
+	if !strings.Contains(task.Actions.Exec.Arguments, "DIENER_SUPERVISED=1") ||
+		!strings.Contains(task.Actions.Exec.Arguments, exe) {
+		t.Errorf("Arguments verliert Marker oder exe: %q", task.Actions.Exec.Arguments)
 	}
 }

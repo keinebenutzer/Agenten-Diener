@@ -1,3 +1,5 @@
+//go:build linux
+
 package supervisor
 
 import (
@@ -177,11 +179,20 @@ func (b *setpgidBackend) cachedResult(id string) (runResult, bool) {
 // Rueckgabewerte. Ein Signal-Kill (ExitCode -1, z. B. nach Cancel) ist
 // ein normaler Ausgang: 137 (128+SIGKILL), err == nil — gleiche
 // Konvention wie im Timeout-Pfad.
+// Regulärer Prozess-Exit (ExitError mit ExitCode >= 0) ist ebenfalls KEIN
+// Wait-Fehler: (code, nil). Vor diesem Fix lief ein Exit ungleich 0 als
+// (code, ExitError) durch — die caps-Schicht deutete ihn als Capability-
+// Fehler, der Worker schrieb exit=-1 ohne LogPath, und stdout_tail war
+// verloren (Betriebsbefund 22.12., Job 01MAEMAKXG). Nur echte
+// Wait-Pannen (kein ExitError) bleiben Fehler.
 func finishResult(res runResult) (int, error) {
 	if res.err != nil {
 		var ee *exec.ExitError
-		if errors.As(res.err, &ee) && ee.ExitCode() < 0 {
-			return 137, nil
+		if errors.As(res.err, &ee) {
+			if ee.ExitCode() < 0 {
+				return 137, nil
+			}
+			return res.code, nil
 		}
 	}
 	return res.code, res.err

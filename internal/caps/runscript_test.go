@@ -140,3 +140,33 @@ func TestRunScriptSchemaJSON(t *testing.T) {
 		t.Fatalf("Schema nennt falschen Namen: %v", v["name"])
 	}
 }
+
+// TestInterpreterPrefixWindows: auf Windows gibt es kein Exec-Bit;
+// die Endung waehlt den Interpreter. Die Regel ist plattformneutral
+// aufrufbar, damit sie auf Linux getestet werden kann.
+func TestInterpreterPrefixWindows(t *testing.T) {
+	cases := []struct {
+		in   string
+		want []string
+	}{
+		{`C:\scripts\a.ps1`, []string{"powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", `C:\scripts\a.ps1`}},
+		{`C:\scripts\A.PS1`, []string{"powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", `C:\scripts\A.PS1`}},
+		{`C:\scripts\b.cmd`, []string{"cmd.exe", "/C", `C:\scripts\b.cmd`}},
+		{`C:\scripts\B.BAT`, []string{"cmd.exe", "/C", `C:\scripts\B.BAT`}},
+		{`C:\scripts\c.exe`, []string{`C:\scripts\c.exe`}},
+		{`C:\scripts\ohneendung`, []string{`C:\scripts\ohneendung`}},
+	}
+	for _, tc := range cases {
+		got := interpreterPrefixWindows(tc.in)
+		if len(got) != len(tc.want) {
+			t.Errorf("interpreterPrefixWindows(%q) = %v, wollen %v", tc.in, got, tc.want)
+			continue
+		}
+		for i := range got {
+			if got[i] != tc.want[i] {
+				t.Errorf("interpreterPrefixWindows(%q) = %v, wollen %v", tc.in, got, tc.want)
+				break
+			}
+		}
+	}
+}

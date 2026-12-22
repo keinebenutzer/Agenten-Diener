@@ -374,3 +374,38 @@ func TestUpdateStageVorherVerzeichnisLaut(t *testing.T) {
 		t.Errorf("Binary-Pfad unangetastet erwartet: %v", err)
 	}
 }
+
+// TestSweepOldVorher: .vorher-Reste (die gesicherte ALTE Version)
+// werden beim Daemon-Start geraeumt — auf Windows ist ein Loeschen des
+// gerade beendeten Binary erst jetzt sicher moeglich. Die
+// Zwischenstufe .vorher.neu ist die Quelle des Auftraggebers und bleibt
+// unangetastet.
+func TestSweepOldVorher(t *testing.T) {
+	dir := t.TempDir()
+	for _, n := range []string{"diener.vorher", "diener-alt.exe.vorher", "x.vorher", "quelle.vorher.neu", "diener.exe"} {
+		if err := os.WriteFile(filepath.Join(dir, n), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := SweepOldVorher(dir)
+	want := []string{"diener-alt.exe.vorher", "diener.vorher", "x.vorher"}
+	if len(got) != len(want) {
+		t.Fatalf("SweepOldVorher = %v, wollen %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("SweepOldVorher = %v, wollen sortiert %v", got, want)
+		}
+	}
+	for _, n := range want {
+		if _, err := os.Lstat(filepath.Join(dir, n)); !os.IsNotExist(err) {
+			t.Errorf("%s musste geloescht sein", n)
+		}
+	}
+	if _, err := os.Lstat(filepath.Join(dir, "quelle.vorher.neu")); err != nil {
+		t.Error(".vorher.neu (Quelle des Auftraggebers) darf nicht geloescht werden")
+	}
+	if _, err := os.Lstat(filepath.Join(dir, "diener.exe")); err != nil {
+		t.Error("das laufende Binary darf nicht angefasst werden")
+	}
+}

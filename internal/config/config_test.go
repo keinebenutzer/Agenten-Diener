@@ -288,3 +288,31 @@ func TestPortSourceVariableEmptyIgnored(t *testing.T) {
 		t.Errorf("PortSource = %q, erwartet %q", cfg.PortSource, "config")
 	}
 }
+
+func TestBackendJobobjectGueltig(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	p := writeTempConfig(t, `{"backend": "jobobject"}`)
+	cfg, err := Load(p)
+	if err != nil {
+		t.Fatalf("Load backend=jobobject: %v", err)
+	}
+	if cfg.Backend != "jobobject" {
+		t.Errorf("Backend = %q, erwartet jobobject", cfg.Backend)
+	}
+}
+
+func TestBackendUnbekanntListetErlaubte(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	p := writeTempConfig(t, `{"backend": "quasi"}`)
+	_, err := Load(p)
+	if err == nil {
+		t.Fatalf("Load backend=quasi = nil, erwartet Fehler")
+	}
+	for _, want := range []string{"auto", "cgroup2", "setpgid", "jobobject"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("Fehlermeldung %q nennt %q nicht", err.Error(), want)
+		}
+	}
+}

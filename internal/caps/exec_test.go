@@ -290,3 +290,4 @@ func TestExecSchemaJSON(t *testing.T) {
 		t.Fatalf("Schema nennt falschen Namen: %v", v["name"])
 	}
 }
+

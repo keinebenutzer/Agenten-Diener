@@ -23,7 +23,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -37,7 +36,6 @@ import (
 	"agenten-diener/internal/registry"
 	"agenten-diener/internal/setup"
 	"agenten-diener/internal/store"
-	"agenten-diener/internal/supervisor"
 	"agenten-diener/internal/worker"
 )
 
@@ -49,8 +47,8 @@ func main() {
 	// Selbst-Shim fuer das cgroup2-Backend (Task 7): MUSS vor jeder
 	// Flag-/Config-Verarbeitung geprueft werden — der Shim-Prozess ist
 	// nur Durchgangsstelle zum Job-Prozess.
-	if len(os.Args) > 1 && os.Args[1] == "shim" {
-		os.Exit(runShim(os.Args[2:]))
+	if code, isShim := maybeSelfShim(os.Args); isShim {
+		os.Exit(code)
 	}
 
 	configPath := flag.String("config", "", "Pfad zur JSON-Config (Default: ~/.agenten-diener/config.json)")
@@ -178,6 +176,15 @@ func runDaemon(cfg *config.Config) int {
 			log.Fatalf("FEHLER Arbeitsverzeichnis %q nicht anlegbar: %v", dir, err)
 		}
 	}
+	// update_stage-Raeumung: .vorher-Reste der letzten Binary-Tausche
+	// loeschen (auf Windows erst nach dem Exit des alten Prozesses
+	// sicher moeglich — jetzt ist der sicherste Zeitpunkt).
+	if exe, err := os.Executable(); err == nil {
+		if removed := caps.SweepOldVorher(filepath.Dir(exe)); len(removed) > 0 {
+			log.Printf("update_stage: %d .vorher-Rest(e) geraeumt: %v", len(removed), removed)
+		}
+	}
+
 	runCtx := registry.RunCtx{
 		Home:              cfg.Home,
 		AllowedRoots:      cfg.AllowedRoots,
@@ -193,7 +200,7 @@ func runDaemon(cfg *config.Config) int {
 	// RestartSec=2) holt den Daemon zurueck.
 	w.SetShutdown(func(reason string, drained int, note string) {
 		log.Printf("self_restart: beende mich selbst (reason=%q drained=%d %s) — der Supervisor holt mich zurueck", reason, drained, note)
-		os.Exit(0)
+		os.Exit(caps.SelfRestartExitCode)
 	})
 
 	// Unterbrechungs-Protokoll: alte lauffaellige Jobs bereinigen und als
@@ -271,36 +278,6 @@ func capNames(reg *registry.Registry) []string {
 		names = append(names, c.Name)
 	}
 	return names
-}
-
-// pickBackend waehlt das Supervisor-Backend — und begruendet die Wahl
-// laut:
-//   - auto: cgroup2, wenn Available(); sonst setpgid mit dem cgroup2-
-//     Unverfuegbarkeits-Grund im Wortlaut.
-//   - fest (cgroup2|setpgid): muss Available() sein, sonst lauter
-//     Start-Abbruch — kein stiller Fallback auf ein anderes Backend.
-func pickBackend(cfg *config.Config, selfExe string) (supervisor.Backend, string, error) {
-	switch cfg.Backend {
-	case "cgroup2":
-		b := supervisor.NewCgroup2(selfExe)
-		if ok, reason := b.Available(); !ok {
-			return nil, "", fmt.Errorf("backend=cgroup2 ist fest konfiguriert, aber auf diesem System nicht verfuegbar: %s — Start abgebrochen (aendere backend auf \"auto\" oder \"setpgid\")", reason)
-		}
-		return b, "fest konfiguriert (backend=cgroup2) und verfuegbar", nil
-	case "setpgid":
-		b := supervisor.NewSetpgid()
-		if ok, reason := b.Available(); !ok {
-			return nil, "", fmt.Errorf("backend=setpgid ist fest konfiguriert, aber auf diesem System nicht verfuegbar: %s — Start abgebrochen", reason)
-		}
-		return b, "fest konfiguriert (backend=setpgid) und verfuegbar", nil
-	default: // auto
-		b := supervisor.NewCgroup2(selfExe)
-		if ok, reason := b.Available(); ok {
-			return b, "auto: cgroup2 ist verfuegbar — es wird gewaehlt (beweisbares Containment)", nil
-		} else {
-			return supervisor.NewSetpgid(), fmt.Sprintf("auto: cgroup2 ist NICHT verfuegbar (%s) — Fallback auf setpgid (kein Containment-Beweis moeglich)", reason), nil
-		}
-	}
 }
 
 // runAdmin dispatcht die admin-Unterbefehle; Rueckgabe ist der Exit-Code.
@@ -734,105 +711,4 @@ func loadPrivateKey(path string) (ed25519.PrivateKey, error) {
 	default:
 		return nil, fmt.Errorf("%s: erwartet %d Hex-Stellen (volles Ed25519-Privatkey, Seed+Public) oder %d Hex-Stellen (nur Seed), hat %d Bytes", path, 2*ed25519.PrivateKeySize, 2*ed25519.SeedSize, len(raw))
 	}
-}
-
-// runShim ist der Selbst-Shim des cgroup2-Backends (Task 7):
-//
-//	diener shim --cgroup <pfad> -- <argv...>
-//
-// Reihenfolge: erst EINE PID in <cgroup>/cgroup.procs schreiben
-// (Schreibfehler => Exit-Code 97, laut auf stderr), dann per
-// syscall.Exec in den Job uebergehen — die PID bleibt dieselbe, ist
-// also weiterhin in der Cgroup.
-//
-// Vereinfachung (dokumentiert): Der Shim erbt die Umgebung des
-// Daemons. Ein Job-Env wird vom Daemon als cmd.Env am Shim-Process
-// gesetzt und vom Shim per syscall.Exec unveraendert vererbt.
-func runShim(args []string) int {
-	cgroupPath := ""
-	sep := -1
-	for i := 0; i < len(args); i++ {
-		a := args[i]
-		if a == "--" {
-			sep = i
-			break
-		}
-		if a == "--cgroup" {
-			if i+1 >= len(args) {
-				fmt.Fprintln(os.Stderr, "diener shim: --cgroup braucht einen Wert")
-				return 2
-			}
-			cgroupPath = args[i+1]
-			i++ // Wert ueberspringen — sonst waere er ein "unbekanntes Argument".
-			continue
-		}
-		if strings.HasPrefix(a, "--cgroup=") {
-			cgroupPath = strings.TrimPrefix(a, "--cgroup=")
-			continue
-		}
-		fmt.Fprintf(os.Stderr, "diener shim: unbekanntes Argument %q (erwartet: --cgroup <pfad> -- <argv...>)\n", a)
-		return 2
-	}
-	if sep < 0 {
-		fmt.Fprintln(os.Stderr, "diener shim: Trenner \"--\" fehlt (erwartet: --cgroup <pfad> -- <argv...>)")
-		return 2
-	}
-	if cgroupPath == "" {
-		fmt.Fprintln(os.Stderr, "diener shim: --cgroup <pfad> fehlt")
-		return 2
-	}
-	argv := args[sep+1:]
-	if len(argv) == 0 {
-		fmt.Fprintln(os.Stderr, "diener shim: argv nach \"--\" ist leer")
-		return 2
-	}
-
-	// 1) Beitritt zur Cgroup — lauter Abbruch bei Fehler.
-	// Hinweis: Dieses Schreiben in cgroup.procs ist auf
-	// clone3-faehigen Kerneln (>= 5.3, cgroup-FD-Variante ab 5.7)
-	// TOTER CODE: Der Daemon startet den Kindprozess bereits per
-	// CLONE_INTO_CGROUP IN der Ziel-Cgroup, ein nachtraegliches
-	// Schreiben ist unnoetig (und unter nsdelegate verboten, EACCES).
-	// Der echte Rueckfall fuer Kernel ohne CLONE_INTO_CGROUP ist
-	// NICHT dieser Shim, sondern der LAUTE STARTFEHLER des Daemons.
-	// Das Schreiben hier dient nur der Selbstkontrolle: Wenn
-	// /proc/self/cgroup nicht den Ziel-Pfad zeigt, war der
-	// Cgroup-FD-Beitritt nicht wirksam und wir brechen laut ab.
-	procsFile := filepath.Join(cgroupPath, "cgroup.procs")
-	pidLine := strconv.Itoa(os.Getpid()) + "\n"
-	if err := os.WriteFile(procsFile, []byte(pidLine), 0o644); err != nil {
-		if inCgroup(cgroupPath) {
-			// Bereits per Cgroup-FD eingetreten — nichts zu tun.
-		} else {
-			fmt.Fprintf(os.Stderr, "diener shim: FEHLER kann PID %s nicht in %s schreiben und /proc/self/cgroup zeigt nicht auf die Ziel-Cgroup: %v\n",
-				strconv.Itoa(os.Getpid()), procsFile, err)
-			return 97
-		}
-	}
-
-	// 2) In den Job uebergehen (syscall.Exec ersetzt das Image, die
-	// PID bleibt gleich — Gehorsam gegenueber cgroup.kill gewaehrleistet).
-	if err := syscall.Exec(argv[0], argv, os.Environ()); err != nil {
-		fmt.Fprintf(os.Stderr, "diener shim: FEHLER Exec %v: %v\n", argv, err)
-		return 97
-	}
-	return 0 // unreachable
-}
-
-// inCgroup prueft, ob der eigene Prozess laut /proc/self/cgroup
-// ("0::-Zeile") bereits in der Cgroup cgroupPath (absolut unter dem
-// cgroup2-Mount) laeuft. Wird vom Shim als Rueckfallebene benutzt,
-// wenn der Beitritt schon per CLONE_INTO_CGROUP erfolgt ist.
-func inCgroup(cgroupPath string) bool {
-	want := strings.TrimPrefix(cgroupPath, "/sys/fs/cgroup")
-	data, err := os.ReadFile("/proc/self/cgroup")
-	if err != nil {
-		return false
-	}
-	for _, line := range strings.Split(string(data), "\n") {
-		if rest, ok := strings.CutPrefix(line, "0::"); ok {
-			return strings.Trim(rest, "/") == strings.Trim(want, "/")
-		}
-	}
-	return false
 }

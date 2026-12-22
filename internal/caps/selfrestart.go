@@ -19,10 +19,6 @@ import (
 // Outbox. Den echten Exit (os.Exit(0)) loest der vom main verdrahtete
 // Shutdown-Hook aus — nie der Handler selbst.
 
-// gateProcOneComm ist der Pfad zu /proc/1/comm; Package-Variable, damit
-// die Gate-Tabelle im Test einen Fake-Pfad setzen kann.
-var gateProcOneComm = "/proc/1/comm"
-
 // gateGetenv liest die Prozessumgebung des Daemons; Package-Variable,
 // damit die Gate-Tabelle im Test die Umgebung vortaeuschen kann.
 var gateGetenv = os.Getenv
@@ -60,26 +56,6 @@ func validateSelfRestartPayload(p selfRestartPayload) error {
 	return nil
 }
 
-// pruefeSupervisorGate ist das Supervisor-Gate VOR Annahme: /proc/1/comm
-// muss "systemd" sein UND der Daemon muss als systemd-Unit laufen
-// (INVOCATION_ID oder NOTIFY_SOCKET in seiner eigenen Umgebung). Sonst
-// lauter Fehler mit Hinweis auf setup --install — ein self_restart ohne
-// Supervisor waere ein Selbstmord ohne Rueckholung.
-func pruefeSupervisorGate() error {
-	data, err := os.ReadFile(gateProcOneComm)
-	if err != nil {
-		return fmt.Errorf("kein Supervisor, der mich zurueckholt — /proc/1/comm nicht lesbar (%v): setup --install richtet die systemd-Unit ein", err)
-	}
-	comm := strings.TrimSpace(string(data))
-	if comm != "systemd" {
-		return fmt.Errorf("kein Supervisor, der mich zurueckholt — PID 1 ist %q, nicht systemd: setup --install richtet die systemd-Unit ein", comm)
-	}
-	if gateGetenv("INVOCATION_ID") == "" && gateGetenv("NOTIFY_SOCKET") == "" {
-		return fmt.Errorf("kein Supervisor, der mich zurueckholt — der Daemon laeuft nicht als systemd-Unit (weder INVOCATION_ID noch NOTIFY_SOCKET in der Umgebung): setup --install richtet die Unit ein")
-	}
-	return nil
-}
-
 // SelfRestart liefert die Faehigkeit "self_restart".
 func SelfRestart() *registry.Capability {
 	return &registry.Capability{
@@ -100,7 +76,7 @@ func SelfRestart() *registry.Capability {
 			if err := validateSelfRestartPayload(p); err != nil {
 				return nil, err
 			}
-			if err := pruefeSupervisorGate(); err != nil {
+			if err := supervisorGate(); err != nil {
 				return nil, err
 			}
 			if run.SelfRestart == nil {

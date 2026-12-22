@@ -1,3 +1,5 @@
+//go:build linux
+
 package worker
 
 // Tests des Restart-Kills (I-1): die Entscheidungslogik als reiner

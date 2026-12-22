@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
 
@@ -36,6 +37,17 @@ func ValidateAgainstRoots(p string, roots []string) error {
 	if len(roots) == 0 {
 		return fmt.Errorf("pfad %q: keine allowed_roots konfiguriert — alles wird abgelehnt", p)
 	}
+	// UNC (\\server\share) ist bis auf Weiteres laut abgelehnt:
+	// Netzfreigaben liegen ausserhalb jeder lokalen root-Garantie,
+	// und case-/Volume-Semantik ueber das Netz ist nicht beweisbar.
+	if isUNC(p) {
+		return fmt.Errorf("pfad %q: UNC-Pfade (\\\\server\\share) sind bis auf Weiteres abgelehnt", p)
+	}
+	for _, root := range roots {
+		if isUNC(root) {
+			return fmt.Errorf("pfad %q gegen wurzel %q nicht pruefbar: UNC-Wurzeln sind bis auf Weiteres abgelehnt", p, root)
+		}
+	}
 
 	resolved, err := resolve(p)
 	if err != nil {
@@ -51,7 +63,7 @@ func ValidateAgainstRoots(p string, roots []string) error {
 		if err != nil {
 			return fmt.Errorf("pfad %q gegen wurzel %q nicht pruefbar: %w", p, root, err)
 		}
-		if isUnder(resolved, rootResolved) {
+		if isUnder(resolved, rootResolved, runtime.GOOS == "windows") {
 			return nil
 		}
 	}
@@ -103,13 +115,30 @@ func resolveRoot(root string) (string, error) {
 	return abs, nil
 }
 
+// isUNC erkennt UNC-Pfade (\\server\share\...). Auf Windows sind das
+// Netzfreigaben; die Regel gilt platformuebergreifend, damit dieselbe
+// Config auf beiden Welten gleich streng ist.
+func isUNC(p string) bool {
+	return strings.HasPrefix(p, `\\`)
+}
+
 // isUnder meldet true, wenn child gleich parent ist oder unterhalb liegt.
-func isUnder(child, parent string) bool {
+// caseInsensitive=true (Windows) vergleicht Volumina und Namen
+// gross/klein-egal — C:\Users und c:\users sind dieselbe Wurzel.
+func isUnder(child, parent string, caseInsensitive bool) bool {
+	sep := string(os.PathSeparator)
+	if caseInsensitive {
+		// Windows-Normalisierung: Volumina/Namen gross/klein-egal und
+		// beide Separatoren akzeptabel — alles auf \ bringen.
+		child = strings.ToLower(strings.ReplaceAll(child, "/", `\`))
+		parent = strings.ToLower(strings.ReplaceAll(parent, "/", `\`))
+		sep = `\`
+	}
 	if child == parent {
 		return true
 	}
-	if parent == string(os.PathSeparator) {
+	if parent == sep {
 		return filepath.IsAbs(child)
 	}
-	return strings.HasPrefix(child, parent+string(os.PathSeparator))
+	return strings.HasPrefix(child, parent+sep)
 }

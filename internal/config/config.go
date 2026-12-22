@@ -83,7 +83,7 @@ const (
 
 // validBackends sind die erlaubten Supervisor-Backends. Kein stiller
 // Fallback: ein unbekannter wert ist ein lauter fehler.
-var validBackends = map[string]bool{"auto": true, "cgroup2": true, "setpgid": true}
+var validBackends = map[string]bool{"auto": true, "cgroup2": true, "setpgid": true, "jobobject": true}
 
 // Load liest die JSON-Config aus path, ergaenzt fehlende felder mit
 // Defaults und validiert das Ergebnis. Erlaubte Roots werden mit
@@ -279,7 +279,7 @@ func (c *Config) validate(path string) error {
 		return fmt.Errorf("config %s: max_concurrency=%d muss >= 1 sein", path, c.MaxConcurrency)
 	}
 	if !validBackends[c.Backend] {
-		return fmt.Errorf("config %s: backend=%q ist ungueltig, erlaubt: auto, cgroup2, setpgid", path, c.Backend)
+		return fmt.Errorf("config %s: backend=%q ist ungueltig, erlaubt: auto, cgroup2, setpgid, jobobject", path, c.Backend)
 	}
 	if c.DropWindowSec < 1 {
 		return fmt.Errorf("config %s: drop_window_sec=%d muss >= 1 sein", path, c.DropWindowSec)
