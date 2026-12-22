@@ -113,6 +113,30 @@ Manipuliertes laut in `inbox/rejected/` ab. Signieren mit
 - Auth: statisches Token pro Agent; optional Ed25519-signierte Aufträge mit
   Herkunftsprüfung.
 
+## Neue Maschine in die Flotte aufnehmen
+
+Eine Flotte besteht aus beliebig vielen Maschinen, jede mit eigenem Daemon.
+Ein neuer Rechner ist ein normaler Vorgang, kein Fehlerfall — in vier Schritten:
+
+1. **Neue Maschine installieren.** Windows: `setup.exe` elevated starten
+   (endet sichtbar mit „Installation erfolgreich"). Linux: `setup --install`
+   (siehe „Einrichtung auf einem Rechner").
+2. **Gemeinsamen Agent-Token verwenden.** Flottenkonvention: EIN gemeinsamer
+   Token pro Agent auf allen Maschinen. Die Token-Datei des Betreibers (z. B.
+   `hermes`) auf die neue Maschine legen — Windows:
+   `%USERPROFILE%\.agenten-diener-token\hermes`, Linux:
+   `~/.agenten-diener-token/hermes`. Hat das Setup schon einen eigenen
+   Zufalls-Token erzeugt, wird er angeglichen:
+   `diener admin rotate-token --agent-id hermes --token-file <token-datei>`.
+3. **Host auf Agentenseite eintragen.** In der `diener-cli.json` des Agenten
+   unter `hosts` ergänzen: `"<name>": "http://<ip>:8471"`.
+4. **Abnehmen.** `diener-cli fleet` (neue Maschine „ok"), dann ein Testauftrag
+   mit absichtlichem Fehlerende — er beweist Annahme, Ausführung, Exit-Code
+   und `stdout_tail` in einem:
+   `diener-cli submit --host <name> --cap exec --argv '["/bin/sh","-c","echo BELEG; exit 3"]' --wait`
+   (Windows-Ziel: `--argv '["cmd","/c","echo BELEG & exit 3"]'`).
+   Erwartung: `state=failed`, `exit_code=3`, `stdout_tail` enthält `BELEG`.
+
 ## Fehlersuche
 
 **Symptom: `diener-cli fleet` meldet „Transport zu … fehlgeschlagen" oder „i/o timeout", Port 8471 ist geschlossen.**
