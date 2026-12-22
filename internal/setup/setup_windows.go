@@ -148,7 +148,7 @@ func Install(cfg *config.Config, selfExe, cfgPath string, opts InstallOpts) int 
 			fmt.Fprintf(errW, "INSTALL-FEHLER Aufgabe anlegen: %v\n", err)
 			failed = true
 		} else {
-			fmt.Fprintf(out, "install: Aufgabe %q registriert (ONLOGON, RestartOnFailure PT1M, RunLevel Limited)\n", TaskName)
+			fmt.Fprintf(out, "install: Aufgabe %q registriert (ONLOGON, RestartOnFailure PT1M)\n", TaskName)
 		}
 		_ = os.Remove(xmlPath)
 	}

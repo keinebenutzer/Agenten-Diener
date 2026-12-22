@@ -24,8 +24,11 @@ const TaskName = "agenten-diener"
 //   - ExecutionTimeLimit PT0S: die Aufgabe darf nie enden.
 //   - MultipleInstancesPolicy IgnoreNew: kein zweiter Daemon neben dem
 //     laufenden.
-//   - RunLevel Limited: der Daemon laeuft ohne Admin-Rechte; nur die
-//     Anlage der Aufgabe braucht welche.
+//   - RunLevel: bewusst NICHT geschrieben — Limited ist der Schema-Default,
+//     und schtasks verwirft ein explizites <RunLevel>Limited</RunLevel>
+//     (Fehler '(13,27):RunLevel:Limited — Wert falsch formatiert',
+//     Realbefund Windows-Sandbox 22.12.). Der Daemon laeuft ohne
+//     Admin-Rechte; nur die Anlage der Aufgabe braucht welche.
 //   - Aktion ueber cmd.exe: Task-XML kennt kein
 //     EnvironmentVariable-Feld, der Supervisor-Marker
 //     DIENER_SUPERVISED=1 kommt per Befehlszeile in die Umgebung des
@@ -47,7 +50,6 @@ func RenderTaskXML(exePath, home, tokenDir string) string {
   </Triggers>
   <Principals>
     <Principal id="Author">
-      <RunLevel>Limited</RunLevel>
     </Principal>
   </Principals>
   <Settings>

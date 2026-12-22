@@ -185,8 +185,9 @@ func TestRenderUnit(t *testing.T) {
 }
 
 // TestRenderTaskXMLInhalt: die Windows-Aufgabe ist der Supervisor —
-// ONLOGON, RestartOnFailure PT1M, kein Timeout, Limited (der Daemon
-// braucht keine Admin-Rechte zum Laufen, nur die Anlage braucht sie).
+// ONLOGON, RestartOnFailure PT1M, kein Timeout. RunLevel bleibt
+// ungeschrieben (Schema-Default Limited; ein explizites
+// <RunLevel>Limited</RunLevel> verwirft schtasks laut Realbefund).
 // Der Marker DIENER_SUPERVISED=1 kommt per cmd.exe in die Aktion —
 // Task-XML kennt kein EnvironmentVariable-Feld.
 func TestRenderTaskXMLInhalt(t *testing.T) {
@@ -196,7 +197,6 @@ func TestRenderTaskXMLInhalt(t *testing.T) {
 		"<LogonTrigger>",
 		"<RestartOnFailure>",
 		"<Interval>PT1M</Interval>",
-		"<RunLevel>Limited</RunLevel>",
 		"DIENER_SUPERVISED=1",
 		"<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>",
 		"<MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>",
@@ -206,6 +206,9 @@ func TestRenderTaskXMLInhalt(t *testing.T) {
 		if !strings.Contains(body, want) {
 			t.Errorf("Task-XML fehlt: %s\n---\n%s", want, body)
 		}
+	}
+	if strings.Contains(body, "<RunLevel>") {
+		t.Errorf("Task-XML enthaelt RunLevel — schtasks verwirft das Element (Schema-Default ist Limited):\n%s", body)
 	}
 	// Parse-Rundflug: wohlgeformt und die Aktion trifft die exe.
 	var task struct {
