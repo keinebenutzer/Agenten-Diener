@@ -15,6 +15,9 @@ func TestSchtasksArgs(t *testing.T) {
 	eq(t, schtasksRunArgs(), []string{"schtasks", "/Run", "/TN", "agenten-diener"})
 	eq(t, schtasksEndArgs(), []string{"schtasks", "/End", "/TN", "agenten-diener"})
 	eq(t, schtasksDeleteArgs(), []string{"schtasks", "/Delete", "/TN", "agenten-diener", "/F"})
+	eq(t, nssmStartArgs("nssm"), []string{"nssm", "start", "agenten-diener"})
+	eq(t, nssmStopArgs("nssm"), []string{"nssm", "stop", "agenten-diener"})
+	eq(t, nssmRemoveArgs("nssm"), []string{"nssm", "remove", "agenten-diener", "confirm"})
 }
 
 func TestAddAgentArgs(t *testing.T) {

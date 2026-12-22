@@ -13,7 +13,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"unicode/utf16"
 
 	"agenten-diener/internal/config"
 	"agenten-diener/internal/supervisor"
@@ -46,9 +45,11 @@ func runLoudCapture(name string, args ...string) (string, error) {
 }
 
 // queryTask und showFirewallRule sind die Abfragehaken der Pruefung —
-// Package-Variablen, damit Tests sie vortaeuschen koennen.
+// Package-Variablen, damit Tests sie vortaeuschen koennen. queryTask
+// prueft seit dem Betreiberentscheid 22.12. den NSSM-Dienst (sc query),
+// nicht mehr die alte Zeitplan-Aufgabe.
 var queryTask = func() error {
-	return runLoud("schtasks", "/Query", "/TN", TaskName)
+	return runLoud("sc", "query", TaskName)
 }
 var showFirewallRule = func() error {
 	return runLoud("netsh", "advfirewall", "firewall", "show", "rule", "name="+TaskName)
@@ -167,11 +168,16 @@ func Install(cfg *config.Config, selfExe, cfgPath string, opts InstallOpts) int 
 		// (Realbefund Sandbox+wintest 22.12.: 'INSTALL-FEHLER Binary:
 		// ... von einem anderen Prozess verwendet'). Schritt 4
 		// registriert die Aufgabe mit /Create /F neu — aktiv.
-		if _, err := runLoudCapture("schtasks", "/Change", "/TN", TaskName, "/DISABLE"); err != nil {
-			fmt.Fprintf(out, "install: Aufgabe nicht deaktivierbar (existiert evtl. noch nicht): %v\n", err)
+		// Der Dienst wird ueber NSSM gestoppt — den Supervisor selbst,
+		// nicht umgaengt. Die alte ONLOGON-Aufgabe (Stand vor dem
+		// Betreiberentscheid 22.12.) wird migriert: /End + /Delete,
+		// sonst startet sie beim naechsten Anmelden einen zweiten
+		// Daemon neben dem Dienst.
+		if _, err := runLoudCapture(nssmStopArgs(filepath.Join(base, "nssm.exe"))[0], nssmStopArgs(filepath.Join(base, "nssm.exe"))[1:]...); err != nil {
+			fmt.Fprintf(out, "install: Dienst nicht gestoppt (existiert evtl. noch nicht oder nssm fehlt): %v\n", err)
 		}
-		if _, err := runLoudCapture("schtasks", "/End", "/TN", TaskName); err != nil {
-			fmt.Fprintf(out, "install: Aufgabe nicht beendet (existiert evtl. noch nicht): %v\n", err)
+		if _, err := runLoudCapture("schtasks", "/End", "/TN", TaskName); err == nil {
+			fmt.Fprintln(out, "install: alte ONLOGON-Aufgabe beendet (Migration zum Dienst)")
 		}
 		// Kill ueber CIM (Win32_Process): ExecutablePath ist auch fuer
 		// Prozesse lesbar, deren .Path Get-Process verweigert
@@ -218,39 +224,45 @@ func Install(cfg *config.Config, selfExe, cfgPath string, opts InstallOpts) int 
 		failed = true
 	}
 
-	// 4) Zeitplan-Aufgabe: XML nach Temp (UTF-16LE mit BOM, wie
-	// schtasks es erwartet), dann /Create /F.
-	xmlPath := filepath.Join(os.TempDir(), TaskName+"-task.xml")
-	body := RenderTaskXML(targetBin, cfg.Home, base)
-	doc := "\ufeff<?xml version=\"1.0\" encoding=\"UTF-16\"?>\r\n" + body
-	if err := os.WriteFile(xmlPath, encodeUTF16LE(doc), 0o600); err != nil {
-		fmt.Fprintf(errW, "INSTALL-FEHLER Task-XML %s: %v\n", xmlPath, err)
+	// 4) Windows-Dienst per NSSM (Betreiberentscheid 22.12.: 'machen wir
+	// es doch als Dienst'). NSSM ist Voraussetzung und wird NICHT
+	// heimlich nachinstalliert — ohne nssm bricht die Installation laut
+	// ab. Existiert der Dienst schon (Update), wird er entfernt und
+	// frisch angelegt; die alte ONLOGON-Aufgabe migriert mit /Delete.
+	nssmBin := filepath.Join(base, "nssm.exe")
+	if _, err := os.Stat(nssmBin); err != nil {
+		fmt.Fprintf(errW, "INSTALL-FEHLER: %s fehlt — der Dienst braucht NSSM; der Setup-Installer (diener-setup) schreibt es vor dieser Stufe. Direktaufruf von `diener setup --install` ohne ihn ist nicht unterstuetzt.\n", nssmBin)
 		failed = true
 	} else {
-		if err := runLoud("schtasks", "/Create", "/TN", TaskName, "/XML", xmlPath, "/F"); err != nil {
-			fmt.Fprintf(errW, "INSTALL-FEHLER Aufgabe anlegen: %v\n", err)
-			failed = true
-		} else {
-			fmt.Fprintf(out, "install: Aufgabe %q registriert (ONLOGON, RestartOnFailure PT1M)\n", TaskName)
+		if _, err := runLoudCapture("sc", "query", TaskName); err == nil {
+			if rmOut, err := runLoudCapture(nssmRemoveArgs(nssmBin)[0], nssmRemoveArgs(nssmBin)[1:]...); err != nil {
+				fmt.Fprintf(errW, "INSTALL-FEHLER alten Dienst entfernen: %v\n%s\n", err, rmOut)
+				failed = true
+			} else {
+				fmt.Fprintln(out, "install: alter Dienst entfernt (Neuanlage folgt)")
+			}
 		}
-		_ = os.Remove(xmlPath)
+		if !failed {
+			for _, argv := range nssmServiceSetupArgs(nssmBin, targetBin, cfg.Home, base) {
+				if out, err := runLoudCapture(argv[0], argv[1:]...); err != nil {
+					fmt.Fprintf(errW, "INSTALL-FEHLER Dienst (%s): %v\n%s\n", strings.Join(argv[2:], " "), err, out)
+					failed = true
+					break
+				}
+			}
+			if !failed {
+				fmt.Fprintf(out, "install: Dienst %q angelegt (AUTO_START beim Boot, NSSM startet bei Exit neu, Konsole -> logs)\n", TaskName)
+			}
+		}
+		if _, err := runLoudCapture("schtasks", "/Delete", "/TN", TaskName, "/F"); err == nil {
+			fmt.Fprintln(out, "install: alte ONLOGON-Aufgabe entfernt (Migration abgeschlossen)")
+		}
 	}
 
 	if failed {
 		fmt.Fprintln(errW, "setup: INSTALLATION UNVOLLSTAENDIG — siehe INSTALL-FEHLER oben; die Pruefung zeigt den Stand: diener setup --check")
 		return 1
 	}
-	fmt.Fprintln(out, "setup: Installation abgeschlossen. Der Daemon wurde NICHT gestartet — Start (explizit): schtasks /Run /TN "+TaskName+" (oder Abmelden/Anmelden).")
+	fmt.Fprintln(out, "setup: Installation abgeschlossen. Der Daemon wurde NICHT gestartet — Start (explizit): nssm start "+TaskName+" (der Dienst startet beim naechsten Boot von selbst, ohne Anmeldung).")
 	return 0
-}
-
-// encodeUTF16LE wandelt in UTF-16 little-endian Bytes (der BOM steht
-// bereits im String).
-func encodeUTF16LE(s string) []byte {
-	units := utf16.Encode([]rune(s))
-	b := make([]byte, 0, len(units)*2)
-	for _, u := range units {
-		b = append(b, byte(u), byte(u>>8))
-	}
-	return b
 }

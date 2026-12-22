@@ -18,6 +18,14 @@ func schtasksRunArgs() []string {
 	return []string{"schtasks", "/Run", "/TN", taskName}
 }
 
+// nssm*-Args: der NSSM-Dienst ist seit dem Betreiberentscheid 22.12. der
+// Supervisor des Daemons (Boot-Autostart ohne Anmeldung, ueberwachter
+// Neustart). Die schtasks-Zeilen bleiben fuer die Migration alter
+// ONLOGON-Installationen in Betrieb/Entfernung.
+func nssmStartArgs(nssm string) []string  { return []string{nssm, "start", taskName} }
+func nssmStopArgs(nssm string) []string   { return []string{nssm, "stop", taskName} }
+func nssmRemoveArgs(nssm string) []string { return []string{nssm, "remove", taskName, "confirm"} }
+
 func schtasksEndArgs() []string {
 	return []string{"schtasks", "/End", "/TN", taskName}
 }

@@ -119,7 +119,9 @@ Eine Flotte besteht aus beliebig vielen Maschinen, jede mit eigenem Daemon.
 Ein neuer Rechner ist ein normaler Vorgang, kein Fehlerfall — in vier Schritten:
 
 1. **Neue Maschine installieren.** Windows: `setup.exe` elevated starten
-   (endet sichtbar mit „Installation erfolgreich"). Linux: `setup --install`
+   (endet sichtbar mit „Installation erfolgreich"; der Installer legt den
+   Dienst `agenten-diener` per mitgebrachtem NSSM an und entfernt eine alte
+   ONLOGON-Aufgabe automatisch). Linux: `setup --install`
    (siehe „Einrichtung auf einem Rechner").
 2. **Gemeinsamen Agent-Token verwenden.** Flottenkonvention: EIN gemeinsamer
    Token pro Agent auf allen Maschinen. Die Token-Datei des Betreibers (z. B.
@@ -142,18 +144,19 @@ Ein neuer Rechner ist ein normaler Vorgang, kein Fehlerfall — in vier Schritte
 **Symptom: `diener-cli fleet` meldet „Transport zu … fehlgeschlagen" oder „i/o timeout", Port 8471 ist geschlossen.**
 Das heißt: der Daemon läuft auf der Zielmaschine NICHT — es ist kein Netzwerkproblem. Häufigste Ursachen:
 
-- **Rechner neu gestartet, aber niemand hat sich angemeldet.** Die Windows-Aufgabe startet `ONLOGON`, also erst mit einer Benutzersitzung — nicht beim Booten. Deshalb: nach einem Neustart zuerst anmelden, dann prüft der Agent weiter.
-- **Prozess beendet, automatischer Neustart greift (noch) nicht.** Die Aufgabe startet einen *abgestürzten* Daemon innerhalb einer Minute neu (`RestartOnFailure PT1M`); ein sauberer Exit (Code 0) löst bewusst keinen Neustart aus.
+- **Rechner neu gestartet, aber der Dienst läuft trotzdem nicht.** Der Daemon ist seit dem Betreiberentscheid 22.12. ein echter Windows-Dienst (NSSM, im Setup mitgeliefert) und startet beim Boot — eine Anmeldung ist nicht mehr nötig. Läuft er trotzdem nicht: Dienst fehlt (`sc query agenten-diener`) oder NSSM-Dienst defekt (`nssm status agenten-diener`).
+- **Prozess beendet, automatischer Neustart.** NSSM startet den Daemon bei jedem Exit neu (Verzögerung 15 s). Geplantes Anhalten deshalb immer über `nssm stop agenten-diener` — nicht über Task-Kill.
 - **Rechner im Schlafmodus** (Laptops) — erst aufwecken.
 
 Prüfen auf der Zielmaschine (Windows, normale Eingabeaufforderung):
 
 ```
-schtasks /Query /TN agenten-diener
+sc query agenten-diener
+nssm status agenten-diener
 tasklist /FI "IMAGENAME eq agenten-diener.exe"
 ```
 
-Starten: `schtasks /Run /TN agenten-diener`. Linux: `systemctl status agenten-diener` bzw. `sudo /etc/init.d/agenten-diener restart`.
+Starten: `nssm start agenten-diener`. Linux: `systemctl status agenten-diener` bzw. `sudo /etc/init.d/agenten-diener restart`.
 
 **Symptom: jede Anfrage liefert 401.** Der Token in `token_dir/<agent>` passt nicht zum auf der Maschine registrierten Token. Flottenkonvention: EIN gemeinsamer Token pro Agent auf allen Maschinen. Angleichen mit:
 

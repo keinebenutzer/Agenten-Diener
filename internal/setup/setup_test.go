@@ -3,7 +3,6 @@
 package setup
 
 import (
-	"encoding/xml"
 	"net"
 	"os"
 	"path/filepath"
@@ -184,55 +183,47 @@ func TestRenderUnit(t *testing.T) {
 	}
 }
 
-// TestRenderTaskXMLInhalt: die Windows-Aufgabe ist der Supervisor —
-// ONLOGON, RestartOnFailure PT1M, kein Timeout. RunLevel bleibt
-// ungeschrieben (Schema-Default Limited; ein explizites
-// <RunLevel>Limited</RunLevel> verwirft schtasks laut Realbefund).
-// Der Marker DIENER_SUPERVISED=1 kommt per cmd.exe in die Aktion —
-// Task-XML kennt kein EnvironmentVariable-Feld.
-func TestRenderTaskXMLInhalt(t *testing.T) {
-	exe := `C:\Program Files\agenten-diener\agenten-diener.exe`
-	body := RenderTaskXML(exe, `C:\Users\testmann`, `C:\Users\testmann\.agenten-diener`)
+// TestNSSMDienstArgs: der Windows-Supervisor ist seit dem
+// Betreiberentscheid 22.12. ein NSSM-Dienst. Die Builder-Zeilen sind die
+// Auslieferungs-Vertragspunkte: --home (LocalSystem hat ein anderes
+// Home), AppEnvironmentExtra DIENER_SUPERVISED=1 (self_restart-Gate),
+// SERVICE_AUTO_START (Boot ohne Anmeldung — der Kern des Entscheids),
+// AppExit Default Restart (NSSM ueberwacht), Log-Append (kein spurloser
+// Crash).
+func TestNSSMDienstArgs(t *testing.T) {
+	argv := nssmServiceSetupArgs(`C:\Users\testmann\.agenten-diener\nssm.exe`, `C:\Users\testmann\.agenten-diener\agenten-diener.exe`, `C:\Users\testmann`, `C:\Users\testmann\.agenten-diener`)
+	if !strings.HasSuffix(argv[0][0], "nssm.exe") || argv[0][1] != "install" || argv[0][2] != "agenten-diener" {
+		t.Errorf("Install-Zeile falsch: %v", argv[0])
+	}
+	joined := strings.Join(argv[0], " ")
+	if !strings.Contains(joined, `--home C:\Users\testmann`) {
+		t.Errorf("Install-Zeile verliert --home: %s", joined)
+	}
+	flat := ""
+	for _, a := range argv {
+		flat += strings.Join(a, " ") + "\n"
+	}
 	for _, want := range []string{
-		"<LogonTrigger>",
-		"<RestartOnFailure>",
-		"<Interval>PT1M</Interval>",
-		"DIENER_SUPERVISED=1",
-		"<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>",
-		"<MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>",
-		"<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>",
-		"agenten-diener",
+		"set agenten-diener AppDirectory",
+		"AppStdout",
+		"AppStderr",
+		"AppStdoutCreationDisposition 4",
+		"AppEnvironmentExtra DIENER_SUPERVISED=1",
+		"Start SERVICE_AUTO_START",
+		"AppExit Default Restart",
+		"AppRestartDelay",
 	} {
-		if !strings.Contains(body, want) {
-			t.Errorf("Task-XML fehlt: %s\n---\n%s", want, body)
+		if !strings.Contains(flat, want) {
+			t.Errorf("Dienst-Einstellung fehlt: %s\n---\n%s", want, flat)
 		}
 	}
-	if strings.Contains(body, "<RunLevel>") {
-		t.Errorf("Task-XML enthaelt RunLevel — schtasks verwirft das Element (Schema-Default ist Limited):\n%s", body)
+	if got := strings.Join(nssmStartArgs("nssm"), " "); got != "nssm start agenten-diener" {
+		t.Errorf("nssmStartArgs = %q", got)
 	}
-	// Parse-Rundflug: wohlgeformt und die Aktion trifft die exe.
-	var task struct {
-		Actions struct {
-			Exec struct {
-				Command          string `xml:"Command"`
-				Arguments        string `xml:"Arguments"`
-				WorkingDirectory string `xml:"WorkingDirectory"`
-			} `xml:"Exec"`
-		} `xml:"Actions"`
+	if got := strings.Join(nssmStopArgs("nssm"), " "); got != "nssm stop agenten-diener" {
+		t.Errorf("nssmStopArgs = %q", got)
 	}
-	if err := xml.Unmarshal([]byte(body), &task); err != nil {
-		t.Fatalf("Task-XML nicht wohlgeformt: %v", err)
-	}
-	if task.Actions.Exec.Command != "cmd.exe" {
-		t.Errorf("Command = %q, erwartet cmd.exe", task.Actions.Exec.Command)
-	}
-	if !strings.Contains(task.Actions.Exec.Arguments, "DIENER_SUPERVISED=1") ||
-		!strings.Contains(task.Actions.Exec.Arguments, exe) {
-		t.Errorf("Arguments verliert Marker oder exe: %q", task.Actions.Exec.Arguments)
-	}
-	// Der Daemon-Ausgabe muss ein Ziel haben: ohne Redirect verpufft ein
-	// Crash bei Anmeldung spurlos (Realbefund .51: ONLOGON ohne Daemon).
-	if !strings.Contains(task.Actions.Exec.Arguments, ">> logs\\daemon.log 2>&1") {
-		t.Errorf("Arguments verliert Daemon-Log-Redirect: %q", task.Actions.Exec.Arguments)
+	if got := strings.Join(nssmRemoveArgs("nssm"), " "); got != "nssm remove agenten-diener confirm" {
+		t.Errorf("nssmRemoveArgs = %q", got)
 	}
 }

@@ -5,12 +5,14 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 // run.go: die Installer-Schritte. execCmd ist injizierbar, damit der
@@ -18,6 +20,15 @@ import (
 // es exec.CombinedOutput (main.go).
 
 const defaultPort = 8471
+
+// nssmSHA256: Pin des eingebetteten NSSM 2.24.1 Win64
+// (Fork fawno/nssm.cc, Release v2.24.1; Quelle + Lizenz:
+// cmd/diener-setup/embed/SOURCE.md). Jeder Build prueft den Pin, ehe
+// nssm auf eine Maschine geschrieben wird.
+// servicePollDelay: Abstand der sc-query-Schleife im Test auf 1 ms
+var servicePollDelay = time.Second
+
+const nssmSHA256 = "725a5ede383ec4ba012c6810353c469a917d5a1fa04c8cf94efe95a0aafa7055"
 
 // duplicateAgentMeldung ist die SQLite-Meldung, die add-agent bei
 // bestehender agents-Zeile liefert (internal/store: UNIQUE-Index auf
@@ -132,10 +143,32 @@ func install(home, local string, stdout, stderr io.Writer, execCmd func(string, 
 		return 1
 	}
 
-	// 2) Laufende Aufgabe beenden (best effort: fehlt sie noch, gibt es
-	// nichts zu beenden; ein echtes Lock zeigt spaeter der Rename).
+	// 2) Laufenden Supervisor beenden (best effort: fehlt er noch, gibt
+	// es nichts zu beenden; ein echtes Lock zeigt spaeter der Rename).
+	// sc stop funktioniert ohne jedes Zusatzwerkzeug; die alte
+	// ONLOGON-Aufgabe migriert mit /End.
+	if out, err := execCmd("sc", []string{"stop", taskName}); err == nil {
+		fmt.Fprintln(stdout, "setup: Dienst stoppt...")
+		_ = out
+		for i := 0; i < 30; i++ {
+			q, qerr := execCmd("sc", []string{"query", taskName})
+			if qerr != nil || strings.Contains(q, "STOPPED") {
+				break
+			}
+			time.Sleep(servicePollDelay)
+		}
+	} else {
+		fmt.Fprintln(stdout, "setup: Dienst nicht gestoppt (existiert evtl. noch nicht) — fahre fort")
+	}
 	if _, err := execCmd(schtasksEndArgs()[0], schtasksEndArgs()[1:]); err != nil {
-		fmt.Fprintln(stdout, "setup: Aufgabe nicht beendet (existiert evtl. noch nicht) — fahre fort")
+		fmt.Fprintln(stdout, "setup: alte Aufgabe nicht beendet (existiert evtl. nicht) — fahre fort")
+	}
+
+	// 2b) NSSM in den Datenordner schreiben (Dienstwrapper, Betreiber-
+	// entscheid 22.12.). Beweiskette wie bei der Daemon-Binary.
+	nssmPath, err := stageNssm(home, stdout, stderr)
+	if err != nil {
+		return 1
 	}
 
 	// 3) Binary: erst .new, dann Rename (Windows: laufende exe ist
@@ -233,12 +266,12 @@ func install(home, local string, stdout, stderr io.Writer, execCmd func(string, 
 	}
 	fmt.Fprintln(stdout, "setup: in der Windows-Programmliste eingetragen")
 
-	// 8) Start der Aufgabe.
-	if out, err := execCmd(schtasksRunArgs()[0], schtasksRunArgs()[1:]); err != nil {
-		fmt.Fprintf(stderr, "SETUP-FEHLER Aufgabe starten: %v\n%s\n", err, out)
+	// 8) Start des NSSM-Dienstes.
+	if out, err := execCmd(nssmStartArgs(nssmPath)[0], nssmStartArgs(nssmPath)[1:]); err != nil {
+		fmt.Fprintf(stderr, "SETUP-FEHLER Dienst starten: %v\n%s\n", err, out)
 		return 1
 	}
-	fmt.Fprintf(stdout, "setup: Aufgabe %q gestartet.\n", taskName)
+	fmt.Fprintf(stdout, "setup: Dienst %q gestartet (startet kinftig beim Boot, ohne Anmeldung).\n", taskName)
 
 	// Konsolen-Hinweise.
 	if newToken {
@@ -252,6 +285,26 @@ func install(home, local string, stdout, stderr io.Writer, execCmd func(string, 
 // uninstallAll: Aufgabe + Firewall + Programmliste weg; Config und
 // Token bleiben, bis --purge ausdruecklich bestaetigt wird.
 func uninstallAll(home string, in io.Reader, stdout, stderr io.Writer, execCmd func(string, []string) (string, error), purge bool) int {
+	// Dienst (NSSM) + Firewall + Programmliste weg; die alte ONLOGON-
+	// Aufgabe wird mit entfernt (Migration). Config und Token bleiben,
+	// bis --purge ausdruecklich bestaetigt wird. nssm wird bei Bedarf
+	// aus dem Embed rehydriert, damit remove auch ohne vorhandenen
+	// Datenordner funktioniert.
+	nssmPath, nssmErr := stageNssm(home, stdout, stderr)
+	if nssmErr != nil {
+		fmt.Fprintln(stdout, "setup: nssm nicht verfuegbar — Dienstentfernung ueber sc")
+		for _, argv := range [][]string{{"sc", "stop", taskName}, {"sc", "delete", taskName}} {
+			if out, err := execCmd(argv[0], argv[1:]); err != nil {
+				fmt.Fprintf(stdout, "setup: %s nicht entfernt (evtl. nicht vorhanden): %s\n", argv[0], strings.TrimSpace(out))
+			}
+		}
+	} else {
+		for _, argv := range [][]string{nssmStopArgs(nssmPath), nssmRemoveArgs(nssmPath)} {
+			if out, err := execCmd(argv[0], argv[1:]); err != nil {
+				fmt.Fprintf(stdout, "setup: %s nicht entfernt (evtl. nicht vorhanden): %s\n", argv[0], strings.TrimSpace(out))
+			}
+		}
+	}
 	for _, argv := range [][]string{schtasksEndArgs(), schtasksDeleteArgs(), firewallDeleteArgs(), arpDeleteArgs()} {
 		out, err := execCmd(argv[0], argv[1:])
 		if err != nil {
@@ -380,4 +433,42 @@ func selfUninstallCmd(stdout io.Writer) string {
 		return "agenten-diener-setup --uninstall"
 	}
 	return `"` + exe + `" --uninstall`
+}
+
+// stageNssm: schreibt das eingebettete NSSM (sha256-Pin) samt GPL-Lizenz
+// in <home>\.agenten-diener und liefert den Pfad. Loeschen vor dem
+// Schreiben — eine sperrende alte exe wird laut, nicht still ueberschrieben.
+func stageNssm(home string, stdout, stderr io.Writer) (string, error) {
+	if sum := sha256.Sum256(embeddedNssm); hex.EncodeToString(sum[:]) != nssmSHA256 {
+		fmt.Fprintf(stderr, "SETUP-FEHLER: eingebettetes nssm.exe passt nicht zum Pin (%s != %s) — Build defekt\n", hex.EncodeToString(sum[:]), nssmSHA256)
+		return "", errors.New("nssm embed-pin")
+	}
+	if err := os.MkdirAll(filepath.Join(home, ".agenten-diener"), 0o755); err != nil {
+		fmt.Fprintf(stderr, "SETUP-FEHLER Verzeichnis .agenten-diener: %v\n", err)
+		return "", err
+	}
+	nssmPath := filepath.Join(home, ".agenten-diener", "nssm.exe")
+	if err := os.Remove(nssmPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		fmt.Fprintf(stderr, "SETUP-FEHLER: altes nssm.exe nicht loeschbar (Dienst laeuft noch?): %v\n", err)
+		return "", err
+	}
+	if err := os.WriteFile(nssmPath, embeddedNssm, 0o755); err != nil {
+		fmt.Fprintf(stderr, "SETUP-FEHLER nssm.exe schreiben: %v\n", err)
+		return "", err
+	}
+	data, err := os.ReadFile(nssmPath)
+	if err != nil {
+		fmt.Fprintf(stderr, "SETUP-FEHLER: nssm.exe auf der Platte nicht lesbar: %v\n", err)
+		return "", err
+	}
+	if diskSum := sha256.Sum256(data); hex.EncodeToString(diskSum[:]) != nssmSHA256 {
+		fmt.Fprintf(stderr, "SETUP-FEHLER: nssm.exe auf der Platte nicht identisch zum eingebetteten — stiller Schreibfehler\n")
+		return "", errors.New("nssm platten-hash")
+	}
+	if err := os.WriteFile(filepath.Join(home, ".agenten-diener", "nssm-LICENSE.txt"), embeddedNssmLicense, 0o644); err != nil {
+		fmt.Fprintf(stderr, "SETUP-FEHLER nssm-LICENSE.txt: %v\n", err)
+		return "", err
+	}
+	fmt.Fprintf(stdout, "setup: nssm.exe bereit (sha256 %s): %s\n", nssmSHA256, nssmPath)
+	return nssmPath, nil
 }

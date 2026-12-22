@@ -1,6 +1,7 @@
 package main
 
 import (
+	"time"
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
@@ -64,6 +65,8 @@ func envSetup(t *testing.T) (home, local string) {
 	return home, local
 }
 
+func init() { servicePollDelay = time.Millisecond }
+
 func identityOK() map[string]string {
 	return map[string]string{
 		"whoami":     "sandbox.local\n",
@@ -90,7 +93,7 @@ func TestInstallReihenfolge(t *testing.T) {
 		t.Error("geschriebenes Binary ist nicht bytegleich mit dem Embed")
 	}
 	// Reihenfolge der Vertragszeilen.
-	seq := []string{"whoami", "query user", "/End", "setup --install", "add-agent", "firewall delete", "firewall add", "reg add", "/Run"}
+	seq := []string{"whoami", "query user", "/End", "setup --install", "add-agent", "firewall delete", "firewall add", "reg add", "nssm.exe start"}
 	last := -1
 	for _, s := range seq {
 		i := f.indexOf(s)
@@ -122,7 +125,7 @@ func TestIdentitaetVerschieden(t *testing.T) {
 		t.Fatal("fremder Konsolensitzer muss laut abbrechen")
 	}
 	for _, c := range f.calls {
-		if contains(c, "setup --install") || contains(c, "reg add") || contains(c, "firewall") || contains(c, "/Run") || contains(c, "add-agent") {
+		if contains(c, "setup --install") || contains(c, "reg add") || contains(c, "firewall") || contains(c, "nssm.exe start") || contains(c, "add-agent") {
 			t.Fatalf("Schreibschritt trotz Identitaets-Konflikt: %s", c)
 		}
 	}
@@ -197,7 +200,7 @@ func TestAddAgentDuplicateToleriert(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("Duplicate muss toleriert werden, Exit %d: %s", code, errOut.String())
 	}
-	if f.indexOf("/Run") < 0 {
+	if f.indexOf("nssm.exe start") < 0 {
 		t.Error("nach Duplicate muss die Installation weiterlaufen")
 	}
 }
@@ -211,7 +214,7 @@ func TestAddAgentFremderFehlerBricht(t *testing.T) {
 	if code == 0 {
 		t.Fatal("add-agent-Fehler ohne Duplicate-Meldung muss abbrechen")
 	}
-	if f.indexOf("/Run") >= 0 {
+	if f.indexOf("nssm.exe start") >= 0 {
 		t.Error("nach Abbruch darf die Aufgabe nicht gestartet werden")
 	}
 }

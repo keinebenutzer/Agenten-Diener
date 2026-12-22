@@ -17,7 +17,16 @@ import (
 //go:embed embed/agenten-diener.exe
 var embeddedFS embed.FS
 
+// embeddedNssm: NSSM 2.24.1 (Win64, Fork fawno/nssm.cc, sha256-Pin in
+// run.go) — der Dienstwrapper. Der Installer schreibt ihn als eigene
+// Datei samt GPL-Lizenz nach .agenten-diener (Quelle: embed/SOURCE.md).
+//
+//go:embed embed/nssm.exe embed/nssm-LICENSE.txt
+var nssmFS embed.FS
+
 var embeddedBinary []byte
+var embeddedNssm []byte
+var embeddedNssmLicense []byte
 
 // embeddedVersion und embeddedSHA kommen per -ldflags -X aus dem
 // Build-Script.
@@ -30,6 +39,16 @@ func init() {
 		panic("embed/agenten-diener.exe nicht lesbar: " + err.Error())
 	}
 	embeddedBinary = data
+	nssmData, err := nssmFS.ReadFile("embed/nssm.exe")
+	if err != nil {
+		panic("embed/nssm.exe nicht lesbar: " + err.Error())
+	}
+	embeddedNssm = nssmData
+	licData, err := nssmFS.ReadFile("embed/nssm-LICENSE.txt")
+	if err != nil {
+		panic("embed/nssm-LICENSE.txt nicht lesbar: " + err.Error())
+	}
+	embeddedNssmLicense = licData
 }
 
 func main() {
