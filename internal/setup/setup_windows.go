@@ -3,14 +3,29 @@
 package setup
 
 import (
+	"bytes"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"unicode/utf16"
 
 	"agenten-diener/internal/config"
 	"agenten-diener/internal/supervisor"
 )
+
+// runLoudCapture fuehrt einen Befehl aus und liefert seine stdout
+// (stderr laeuft durch). Fuer Schritte, deren Ausgabe dem Nutzer
+// gezeigt werden muss (Daemon-Stop-Quittung).
+func runLoudCapture(name string, args ...string) (string, error) {
+	cmd := exec.Command(name, args...)
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = os.Stderr
+	err := cmd.Run()
+	return out.String(), err
+}
 
 // queryTask und showFirewallRule sind die Abfragehaken der Pruefung —
 // Package-Variablen, damit Tests sie vortaeuschen koennen.
@@ -121,8 +136,23 @@ func Install(cfg *config.Config, selfExe, cfgPath string, opts InstallOpts) int 
 	}
 
 	// 3) Binary nach <home>\.agenten-diener\agenten-diener.exe.
+	// Windows sperrt laufende exe: beim Update haelt der laufende
+	// Daemon seine eigene Datei. Der Installer beendet deshalb zuerst
+	// die eigene Aufgabe und killt nur Prozesse, die exakt aus
+	// targetBin laufen (pfadgefiltert, nicht nach Name) — dann Kopie.
+	// Alles andere bleibt unangetastet; jeder Schritt meldet sich.
 	targetBin := filepath.Join(base, "agenten-diener.exe")
 	if selfExe != "" && selfExe != targetBin {
+		if _, err := runLoudCapture("schtasks", "/End", "/TN", TaskName); err != nil {
+			fmt.Fprintf(out, "install: Aufgabe nicht beendet (existiert evtl. noch nicht): %v\n", err)
+		}
+		killPS := `$p = Get-Process agenten-diener -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq '` + targetBin + `' }; if ($p) { $p | Stop-Process -Force; Write-Output ("install: laufender Daemon an " + '` + targetBin + `' + " beendet (" + ($p.Id -join ", ") + ")") }`
+		if killOut, err := runLoudCapture("powershell", "-NoProfile", "-NonInteractive", "-Command", killPS); err != nil {
+			fmt.Fprintf(errW, "INSTALL-FEHLER Daemon-Stop: %v\n", err)
+			failed = true
+		} else if strings.TrimSpace(killOut) != "" {
+			fmt.Fprintln(out, strings.TrimSpace(killOut))
+		}
 		if err := copyExecutable(selfExe, targetBin); err != nil {
 			fmt.Fprintf(errW, "INSTALL-FEHLER Binary: %v\n", err)
 			failed = true
