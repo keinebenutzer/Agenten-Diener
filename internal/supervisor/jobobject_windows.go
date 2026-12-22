@@ -227,7 +227,11 @@ func (j *JobObject) Start(id string, spec ExecSpec) (*Handle, error) {
 
 	var lim jobObjectExtendedLimitInformation
 	lim.basic.limitFlags = jobObjectLimitKillOnJobClose
-	r, _, errno := procSetInformationJobObject.Call(jh, jobObjectExtendedLimitInfoClass, uintptr(unsafe.Pointer(&lim)))
+	// cbJobInformation (4. Argument) ist Pflicht: ohne die Groesse liest
+	// Windows Muell aus dem Register und antwortet ERROR_BAD_LENGTH
+	// ("command length is incorrect") — Realbefund wintest .51, erster
+	// echter Auftrag auf Windows, 22.12.
+	r, _, errno := procSetInformationJobObject.Call(jh, jobObjectExtendedLimitInfoClass, uintptr(unsafe.Pointer(&lim)), uintptr(unsafe.Sizeof(lim)))
 	if r == 0 {
 		cleanupJob()
 		return nil, fmt.Errorf("jobobject: SetInformationJobObject(KILL_ON_JOB_CLOSE): %w", errno)
