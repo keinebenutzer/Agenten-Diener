@@ -4,7 +4,11 @@ package setup
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,6 +18,20 @@ import (
 	"agenten-diener/internal/config"
 	"agenten-diener/internal/supervisor"
 )
+
+// fileSHA ist der SHA-256-Hex einer Datei — der Beweis nach dem Kopieren.
+func fileSHA(pfad string) (string, error) {
+	f, err := os.Open(pfad)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
 
 // runLoudCapture fuehrt einen Befehl aus und liefert seine stdout
 // (stderr laeuft durch). Fuer Schritte, deren Ausgabe dem Nutzer
@@ -155,18 +173,44 @@ func Install(cfg *config.Config, selfExe, cfgPath string, opts InstallOpts) int 
 		if _, err := runLoudCapture("schtasks", "/End", "/TN", TaskName); err != nil {
 			fmt.Fprintf(out, "install: Aufgabe nicht beendet (existiert evtl. noch nicht): %v\n", err)
 		}
-		killPS := `$p = Get-Process agenten-diener -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq '` + targetBin + `' }; if ($p) { $p | Stop-Process -Force; Write-Output ("install: laufender Daemon an " + '` + targetBin + `' + " beendet (" + ($p.Id -join ", ") + ")") }`
+		// Kill ueber CIM (Win32_Process): ExecutablePath ist auch fuer
+		// Prozesse lesbar, deren .Path Get-Process verweigert
+		// (Sitzungs-/Elevationsgrenzen) — der alte Get-Process-Filter
+		// uebersah den Daemon dann still (Realbefund .51+Sandbox:
+		// 'Binary kopiert' gemeldet, alte Datei blieb liegen).
+		killPS := `$p = Get-CimInstance Win32_Process -Filter "Name='agenten-diener.exe'" | Where-Object { $_.ExecutablePath -eq '` + targetBin + `' }; if ($p) { $ids = ($p | ForEach-Object { $_.ProcessId }) -join ','; $p | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }; Write-Output ("install: laufender Daemon an ` + targetBin + ` beendet (PID " + $ids + ")") }`
 		if killOut, err := runLoudCapture("powershell", "-NoProfile", "-NonInteractive", "-Command", killPS); err != nil {
 			fmt.Fprintf(errW, "INSTALL-FEHLER Daemon-Stop: %v\n", err)
 			failed = true
 		} else if strings.TrimSpace(killOut) != "" {
 			fmt.Fprintln(out, strings.TrimSpace(killOut))
 		}
+		// Rezept vom Betreiber (22.12., nach zwei stillen Alt-Binaeren):
+		// stoppen, LOESCHEN, neu schreiben, Hash beweisen. Ein WriteFile
+		// auf die laufende exe konnte als Erfolg durchgehen, waehrend
+		// die alte Datei liegenblieb — die Loeschung kann eine sperrende
+		// Datei nicht mehr uebersehen, und der Hashvergleich am Ende
+		// macht jeden stillen Fehler laut.
+		if err := os.Remove(targetBin); err != nil && !errors.Is(err, os.ErrNotExist) {
+			fmt.Fprintf(errW, "INSTALL-FEHLER: alte Binary nicht loeschbar (laeuft der Daemon noch?): %v\n", err)
+			failed = true
+		} else if !errors.Is(err, os.ErrNotExist) {
+			fmt.Fprintf(out, "install: alte Binary geloescht: %s\n", targetBin)
+		}
 		if err := copyExecutable(selfExe, targetBin); err != nil {
 			fmt.Fprintf(errW, "INSTALL-FEHLER Binary: %v\n", err)
 			failed = true
+		} else if src, err := fileSHA(selfExe); err != nil {
+			fmt.Fprintf(errW, "INSTALL-FEHLER Hash von %s: %v\n", selfExe, err)
+			failed = true
+		} else if dst, err := fileSHA(targetBin); err != nil {
+			fmt.Fprintf(errW, "INSTALL-FEHLER Hash von %s: %v\n", targetBin, err)
+			failed = true
+		} else if src != dst {
+			fmt.Fprintf(errW, "INSTALL-FEHLER Binary nach Kopie nicht identisch (%s != %s)\n", src, dst)
+			failed = true
 		} else {
-			fmt.Fprintf(out, "install: Binary kopiert: %s -> %s\n", selfExe, targetBin)
+			fmt.Fprintf(out, "install: Binary kopiert und bestaetigt (sha256 %s): %s -> %s\n", src, selfExe, targetBin)
 		}
 	}
 	if _, err := os.Stat(targetBin); err != nil {
