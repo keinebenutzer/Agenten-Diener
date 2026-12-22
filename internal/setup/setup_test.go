@@ -230,4 +230,9 @@ func TestRenderTaskXMLInhalt(t *testing.T) {
 		!strings.Contains(task.Actions.Exec.Arguments, exe) {
 		t.Errorf("Arguments verliert Marker oder exe: %q", task.Actions.Exec.Arguments)
 	}
+	// Der Daemon-Ausgabe muss ein Ziel haben: ohne Redirect verpufft ein
+	// Crash bei Anmeldung spurlos (Realbefund .51: ONLOGON ohne Daemon).
+	if !strings.Contains(task.Actions.Exec.Arguments, ">> logs\\daemon.log 2>&1") {
+		t.Errorf("Arguments verliert Daemon-Log-Redirect: %q", task.Actions.Exec.Arguments)
+	}
 }

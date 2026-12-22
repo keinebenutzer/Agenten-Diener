@@ -38,7 +38,7 @@ func RenderTaskXML(exePath, home, tokenDir string) string {
 	if tokenDir != "" {
 		workingDir = tokenDir
 	}
-	args := xmlEscapeQuote(`/C "set DIENER_SUPERVISED=1 && ` + exePath + `"`)
+	args := xmlEscapeQuote(`/C "set DIENER_SUPERVISED=1 && ` + exePath + ` >> logs\daemon.log 2>&1"`)
 	return fmt.Sprintf(`<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo>
     <Description>Agenten-Diener — LAN-Auftragsempfaenger (ONLOGON, RestartOnFailure PT1M)</Description>
