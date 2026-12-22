@@ -143,6 +143,15 @@ func Install(cfg *config.Config, selfExe, cfgPath string, opts InstallOpts) int 
 	// Alles andere bleibt unangetastet; jeder Schritt meldet sich.
 	targetBin := filepath.Join(base, "agenten-diener.exe")
 	if selfExe != "" && selfExe != targetBin {
+		// Reihenfolge ist zwingend: ZUERST die Aufgabe deaktivieren,
+		// sonst startet RestartOnFailure PT1M den Daemon zwischen Kill
+		// und Kopie wieder und die Kopie läuft in die Dateisperre
+		// (Realbefund Sandbox+wintest 22.12.: 'INSTALL-FEHLER Binary:
+		// ... von einem anderen Prozess verwendet'). Schritt 4
+		// registriert die Aufgabe mit /Create /F neu — aktiv.
+		if _, err := runLoudCapture("schtasks", "/Change", "/TN", TaskName, "/DISABLE"); err != nil {
+			fmt.Fprintf(out, "install: Aufgabe nicht deaktivierbar (existiert evtl. noch nicht): %v\n", err)
+		}
 		if _, err := runLoudCapture("schtasks", "/End", "/TN", TaskName); err != nil {
 			fmt.Fprintf(out, "install: Aufgabe nicht beendet (existiert evtl. noch nicht): %v\n", err)
 		}

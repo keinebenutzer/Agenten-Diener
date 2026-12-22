@@ -128,7 +128,7 @@ func install(home, local string, stdout, stderr io.Writer, execCmd func(string, 
 		return 1
 	}
 	if !strings.EqualFold(elev, sess) && !strings.EqualFold(shortName(elev), shortName(sess)) {
-		fmt.Fprintf(stderr, "SETUP-FEHLER: elevierter Nutzer %q ist nicht der angemeldete Konsolennutzer %q — mit fremden Admin-Credentials installiert der Installer ins Admin-Profil. Bitte als angemeldeter Nutzer elevieren.\n", elev, sess)
+		fmt.Fprintf(stderr, "SETUP-FEHLER: elevierter Nutzer %q ist nicht der angemeldete Konsolennutzer %q — mit fremden Admin-Credentials installiert der Installer ins Admin-Profil. Bitte als angemeldeter Nutzer elevieren.\nSonden-Protokoll:\n%s", elev, sess, probeLog.String())
 		return 1
 	}
 
