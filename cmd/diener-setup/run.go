@@ -295,12 +295,39 @@ func consoleOwner(queryOut string) string {
 			continue
 		}
 		f := strings.Fields(line)
-		if len(f) == 0 || strings.EqualFold(f[0], "USERNAME") {
+		if len(f) == 0 {
+			continue
+		}
+		// Sprachunabhaengige Unterscheidung: Datenzeilen fuehren eine
+		// numerische Session-ID, Ueberschriften nicht ("USERNAME",
+		// "BENUTZERNAME", ...). Der alte EqualFold("USERNAME")-Skip
+		// las auf deutschem Windows "BENUTZERNAME" als Nutzer (Real-
+		// befund Sandbox-Smoke 22.12., derselbe Defekt wie auf .51).
+		numeric := false
+		for _, x := range f {
+			if isAllDigits(x) {
+				numeric = true
+				break
+			}
+		}
+		if !numeric {
 			continue
 		}
 		return f[0]
 	}
 	return ""
+}
+
+func isAllDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // explorerOwnerPS liefert Domain\User des Desktop-Inhabers ueber den

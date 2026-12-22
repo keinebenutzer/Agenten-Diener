@@ -349,3 +349,13 @@ func TestConsoleOwnerAktiverMarker(t *testing.T) {
 		t.Fatalf("Marker '>' nicht entfernt: %q", got)
 	}
 }
+
+// TestConsoleOwnerDeutscherHeader: deutsches Windows uebersetzt die
+// query-user-Tafel — die Ueberschrift darf nicht als Nutzer gelesen
+// werden (Realbefund .51 und Sandbox-Smoke 22.12.).
+func TestConsoleOwnerDeutscherHeader(t *testing.T) {
+	got := consoleOwner("\r\nBENUTZERNAME         SITZUNGSNAME  ID  STATUS   \r\n> sandbox.local      Konsol        1   Aktiv    \r\n")
+	if got != "sandbox.local" {
+		t.Fatalf("deutscher Header als Nutzer gelesen: %q", got)
+	}
+}
