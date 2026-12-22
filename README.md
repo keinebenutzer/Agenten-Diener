@@ -47,6 +47,26 @@ Ohne systemd (z. B. Devuan): Daemon manuell starten
 (`agenten-diener --config ~/.agenten-diener/config.json`) und den Start in die
 Init-Schicht des Systems eintragen.
 
+**Windows:** der Setup-Installer (`setup-<build>.exe`, elevated) legt den
+Dienst `agenten-diener` per mitgeliefertem NSSM an (NSSM 2.24.1 Win64,
+sha256-Pin im Installer, GPL-Lizenz daneben in `.agenten-diener\`:
+Starttyp Automatisch (**Boot ohne Anmeldung**), NSSM startet den Daemon bei
+jedem Exit neu (15 s Verzögerung), Konsolenausgabe läuft nach
+`%USERPROFILE%\.agenten-diener\logs\service.log`. Eine alte ONLOGON-Aufgabe
+früherer Builds wird automatisch entfernt. Steuerung:
+
+```
+nssm status agenten-diener       ; RUNNING/STOPPED
+nssm start agenten-diener        ; Start von Hand
+nssm stop agenten-diener         ; geplantes Anhalten (NICHT Task-Kill —
+                                 ; NSSM würde sofort neu starten)
+setup-<build>.exe --uninstall    ; Dienst, Firewall, Programmliste weg
+```
+
+Der Dienst läuft als LocalSystem; Daemon-Verzeichnisse bleiben im
+Nutzerprofil (`--home` wird vom Dienst gesetzt, Config/Token/Logs wie unter
+Linux).
+
 Konfiguration: `~/.agenten-diener/config.json` (Port Default 8471,
 `max_concurrency` Default 1, Backend `auto`, Timeout-Deckel
 `job_default_timeout_sec` 3600, Pfad-Whitelist `allowed_roots`).
@@ -124,11 +144,19 @@ Ein neuer Rechner ist ein normaler Vorgang, kein Fehlerfall — in vier Schritte
    ONLOGON-Aufgabe automatisch). Linux: `setup --install`
    (siehe „Einrichtung auf einem Rechner").
 2. **Gemeinsamen Agent-Token verwenden.** Flottenkonvention: EIN gemeinsamer
-   Token pro Agent auf allen Maschinen. Die Token-Datei des Betreibers (z. B.
-   `hermes`) auf die neue Maschine legen — Windows:
+   Token pro Agent auf allen Maschinen — er ist der Ausführungsschlüssel der
+   ganzen Flotte. **Der Token liegt niemals auf GitHub.** Quelle des Tokens:
+   - Hat die Flotte schon Maschinen (z. B. Linux-Diener), liegt er dort schon:
+     `~/.agenten-diener-token/hermes` — einfach auf die neue Maschine kopieren.
+   - Dauerhafte Ablage des Betreibers ist ein privates Gitea-Repo
+     `diener-token` (LAN-only, Datei `hermes`):
+     `git clone git@<gitea-host>:<benutzer>/diener-token.git`.
+   Die Token-Datei **vor** dem Installieren ablegen — Windows:
    `%USERPROFILE%\.agenten-diener-token\hermes`, Linux:
-   `~/.agenten-diener-token/hermes`. Hat das Setup schon einen eigenen
-   Zufalls-Token erzeugt, wird er angeglichen:
+   `~/.agenten-diener-token/hermes`. Der Installer benutzt eine vorhandene
+   Datei unverändert (Logzeile „Token vorhanden (NICHT geaendert)"); fehlt
+   sie, erzeugt er einen Zufalls-Token. Wurde versehentlich schon ohne
+   vorhandenen Token installiert, gleicht ihn der Betreiber an:
    `diener admin rotate-token --agent-id hermes --token-file <token-datei>`.
 3. **Host auf Agentenseite eintragen.** In der `diener-cli.json` des Agenten
    unter `hosts` ergänzen: `"<name>": "http://<ip>:8471"`.
