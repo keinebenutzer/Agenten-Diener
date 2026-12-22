@@ -87,19 +87,44 @@ func install(home, local string, stdout, stderr io.Writer, execCmd func(string, 
 		return 1
 	}
 	elev := strings.TrimSpace(firstField(strings.TrimSpace(ownerOut)))
-	sess := ""
-	if sessionOut, err := execCmd("query", []string{"user"}); err == nil {
-		sess = consoleOwner(sessionOut)
+	// Drei unabhaengige Sonden nach dem interaktiven Desktop-Nutzer:
+	// query user faellt in Session 0 und auf Systemen ohne Session-Dienst
+	// aus; der WMI-Konsolenbesitzer bleibt leer, wenn die physische
+	// Konsole abgemeldet ist (RDP-Betrieb); der explorer.exe-Besitzer
+	// existiert nur in einer echten Desktop-Sitzung. Die erste Sonde mit
+	// Ergebnis entscheidet. Bleiben alle leer, nennt der Abbruch JEDE
+	// Sonde mit Fehler und Rohausgabe — ein Erklaerungs-Exit-1 ist ein
+	// Error-Handling-Verstoss (Realbefund .51, 22.12.).
+	probes := []struct {
+		name  string
+		argv  []string
+		parse func(string) string
+	}{
+		{"query user", []string{"query", "user"}, consoleOwner},
+		{"WMI explorer.exe", []string{"powershell", "-NoProfile", "-NonInteractive", "-Command", explorerOwnerPS}, firstField},
+		{"WMI Win32_ComputerSystem", []string{"powershell", "-NoProfile", "-NonInteractive", "-Command", "(Get-CimInstance Win32_ComputerSystem).UserName"}, firstField},
 	}
-	if sess == "" {
-		// query user existiert nicht in Session 0 (elevierter
-		// Zeitplan-Lauf) — zweiter Weg: der Konsolenbesitzer per WMI.
-		if wmiOut, err := execCmd("powershell", []string{"-NoProfile", "-NonInteractive", "-Command", "(Get-CimInstance Win32_ComputerSystem).UserName"}); err == nil {
-			sess = firstField(strings.TrimSpace(wmiOut))
+	sess := ""
+	var probeLog strings.Builder
+	for _, p := range probes {
+		out, err := execCmd(p.argv[0], p.argv[1:])
+		user := strings.TrimSpace(p.parse(strings.TrimSpace(out)))
+		fmt.Fprintf(&probeLog, "  Sonde %q: ", p.name)
+		if err != nil {
+			fmt.Fprintf(&probeLog, "Fehler: %v", err)
+		} else if user == "" {
+			fmt.Fprintf(&probeLog, "keine Antwort (Rohausgabe: %q)", firstLine(out))
+		} else {
+			fmt.Fprintf(&probeLog, "Treffer: %q", user)
+		}
+		probeLog.WriteString("\n")
+		if user != "" {
+			sess = user
+			break
 		}
 	}
 	if sess == "" {
-		fmt.Fprintln(stderr, "SETUP-FEHLER: keine aktive Konsolensitzung erkennbar — Identitaet nicht pruefbar, Abbruch")
+		fmt.Fprintf(stderr, "SETUP-FEHLER: keine aktive Konsolensitzung erkennbar — Identitaet nicht pruefbar, Abbruch.\nSonden-Protokoll:\n%sTipp: Installer per Doppelklick in der angemeldeten Sitzung starten (nicht fern, nicht als Zeitplan-Lauf).\n", probeLog.String())
 		return 1
 	}
 	if !strings.EqualFold(elev, sess) && !strings.EqualFold(shortName(elev), shortName(sess)) {
@@ -264,11 +289,35 @@ func consoleOwner(queryOut string) string {
 		if line == "" {
 			continue
 		}
+		// '>' markiert die eigene Sitzung — kein Nutzername.
+		line = strings.TrimSpace(strings.TrimPrefix(line, ">"))
+		if line == "" {
+			continue
+		}
 		f := strings.Fields(line)
 		if len(f) == 0 || strings.EqualFold(f[0], "USERNAME") {
 			continue
 		}
 		return f[0]
+	}
+	return ""
+}
+
+// explorerOwnerPS liefert Domain\User des Desktop-Inhabers ueber den
+// explorer.exe-Prozessbesitzer: existiert nur in einer echten
+// interaktiven Sitzung, sprachunabhaengig und ohne query.exe.
+const explorerOwnerPS = `(Get-CimInstance Win32_Process -Filter "Name='explorer.exe'") | ForEach-Object { $o = Invoke-CimMethod -InputObject $_ -MethodName GetOwner; if ($o.ReturnValue -eq 0) { Write-Output ($o.Domain + '\' + $o.User) } } | Select-Object -First 1`
+
+// firstLine holt die erste nicht-leere Zeile fuer die Rohausgabe im
+// Sonden-Protokoll (gekuerzt — nie ein ganzer WMI-Fehlerblock).
+func firstLine(s string) string {
+	for _, line := range strings.Split(strings.TrimSpace(s), "\n") {
+		if t := strings.TrimSpace(line); t != "" {
+			if len(t) > 160 {
+				return t[:160] + "…"
+			}
+			return t
+		}
 	}
 	return ""
 }

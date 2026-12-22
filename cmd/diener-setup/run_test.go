@@ -294,3 +294,58 @@ func TestIdentitaetFallbackWMI(t *testing.T) {
 		t.Fatalf("WMI-Fallback muss durchlassen, Exit %d: %s", code, errOut.String())
 	}
 }
+
+// TestIdentitaetFallbackExplorer: Realbefund .51 (22.12.) — query user
+// fehlerhaft UND Win32_ComputerSystem.UserName leer (RDP-Betrieb ohne
+// physische Konsolensitzung). Der explorer.exe-Besitzer muss es richten.
+func TestIdentitaetFallbackExplorer(t *testing.T) {
+	_, _ = envSetup(t)
+	embeddedSHA = shaOf(embeddedBinary)
+	f := &fakeExec{
+		output: map[string]string{
+			"whoami":                              "desktop-abc\\nutzer\n",
+			"Get-CimInstance Win32_ComputerSystem": "\r\n",
+			"explorer.exe":                        "desktop-abc\\nutzer\r\n",
+		},
+		errs: map[string]error{"query user": errors.New("exit 1")},
+	}
+	var stdout, errOut bytes.Buffer
+	code := Run(nil, strings.NewReader(""), &stdout, &errOut, f.run)
+	if code != 0 {
+		t.Fatalf("explorer-Fallback muss durchlassen, Exit %d: %s", code, errOut.String())
+	}
+}
+
+// TestIdentitaetAlleSondenLeer: bleiben alle drei Sonden leer, muss der
+// Abbruch JEDE Sonde mit Fehler/Rohausgabe nennen — nie ein nackter
+// Erklaerungs-Exit-1.
+func TestIdentitaetAlleSondenLeer(t *testing.T) {
+	_, _ = envSetup(t)
+	embeddedSHA = shaOf(embeddedBinary)
+	f := &fakeExec{
+		output: map[string]string{"whoami": "irgendwer\n"},
+		errs: map[string]error{
+			"query user": errors.New("exit 1"),
+		},
+	}
+	var stdout, errOut bytes.Buffer
+	code := Run(nil, strings.NewReader(""), &stdout, &errOut, f.run)
+	if code != 1 {
+		t.Fatalf("erwartet Exit 1, bekam %d", code)
+	}
+	msg := errOut.String()
+	for _, want := range []string{"Sonden-Protokoll", "query user", "explorer.exe", "Win32_ComputerSystem"} {
+		if !contains(msg, want) {
+			t.Errorf("Abbruch nennt Sonde %q nicht:\n%s", want, msg)
+		}
+	}
+}
+
+// TestConsoleOwnerAktiverMarker: die '>'-Markierung der eigenen Sitzung
+// darf nicht als Nutzername gelesen werden.
+func TestConsoleOwnerAktiverMarker(t *testing.T) {
+	got := consoleOwner("\r\nUSERNAME  ID  STATE\r\n> nutzer  1  Active\r\n")
+	if got != "nutzer" {
+		t.Fatalf("Marker '>' nicht entfernt: %q", got)
+	}
+}
