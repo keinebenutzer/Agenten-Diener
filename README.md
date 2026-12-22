@@ -113,6 +113,30 @@ Manipuliertes laut in `inbox/rejected/` ab. Signieren mit
 - Auth: statisches Token pro Agent; optional Ed25519-signierte Aufträge mit
   Herkunftsprüfung.
 
+## Fehlersuche
+
+**Symptom: `diener-cli fleet` meldet „Transport zu … fehlgeschlagen" oder „i/o timeout", Port 8471 ist geschlossen.**
+Das heißt: der Daemon läuft auf der Zielmaschine NICHT — es ist kein Netzwerkproblem. Häufigste Ursachen:
+
+- **Rechner neu gestartet, aber niemand hat sich angemeldet.** Die Windows-Aufgabe startet `ONLOGON`, also erst mit einer Benutzersitzung — nicht beim Booten. Deshalb: nach einem Neustart zuerst anmelden, dann prüft der Agent weiter.
+- **Prozess beendet, automatischer Neustart greift (noch) nicht.** Die Aufgabe startet einen *abgestürzten* Daemon innerhalb einer Minute neu (`RestartOnFailure PT1M`); ein sauberer Exit (Code 0) löst bewusst keinen Neustart aus.
+- **Rechner im Schlafmodus** (Laptops) — erst aufwecken.
+
+Prüfen auf der Zielmaschine (Windows, normale Eingabeaufforderung):
+
+```
+schtasks /Query /TN agenten-diener
+tasklist /FI "IMAGENAME eq agenten-diener.exe"
+```
+
+Starten: `schtasks /Run /TN agenten-diener`. Linux: `systemctl status agenten-diener` bzw. `sudo /etc/init.d/agenten-diener restart`.
+
+**Symptom: jede Anfrage liefert 401.** Der Token in `token_dir/<agent>` passt nicht zum auf der Maschine registrierten Token. Flottenkonvention: EIN gemeinsamer Token pro Agent auf allen Maschinen. Angleichen mit:
+
+```
+diener admin rotate-token --agent-id <agent> --token-file <datei-mit-token>
+```
+
 ## Agenten-Werkzeuge: diener-cli und diener-mcp
 
 `diener-cli` ist das Werkzeug fuer Agenten, die Flotte zu bedienen
