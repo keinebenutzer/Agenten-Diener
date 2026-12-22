@@ -278,7 +278,7 @@ func TestAuthRequired(t *testing.T) {
 		t.Errorf("health.backend_reason ist leer — Grund muss laut dastehen")
 	}
 
-	// Mit Token klappt es: /capabilities liefert Name + Schema.
+	// Mit Token rechner-at es: /capabilities liefert Name + Schema.
 	rr = doReq(t, env, http.MethodGet, "/api/v1/capabilities", "token-1", nil)
 	if rr.Code != http.StatusOK {
 		t.Fatalf("/capabilities mit Token: Status %d, gewollt 200 (%s)", rr.Code, rr.Body.String())

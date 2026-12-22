@@ -206,7 +206,7 @@ func runSubmit(cfg Config, agent string, args []string, stdout, stderr io.Writer
 		return exitInfra
 	}
 
-	status, respBody, err := do(http.MethodPost, base+"/api/v1/jobs", token, bytes.NewReader(body))
+	status, respBody, err := cfg.do(http.MethodPost, base+"/api/v1/jobs", token, bytes.NewReader(body))
 	if err != nil {
 		fmt.Fprintln(stderr, "lauter Fehler:", err)
 		return exitInfra
@@ -227,7 +227,7 @@ func runSubmit(cfg Config, agent string, args []string, stdout, stderr io.Writer
 		fmt.Fprintf(stderr, "lauter Fehler: Antwort ohne job_id (%q): %v\n", respBody, err)
 		return exitInfra
 	}
-	return waitJob(base, token, submitResp.JobID, *timeout, stdout, stderr, sleep)
+	return waitJob(cfg, base, token, submitResp.JobID, *timeout, stdout, stderr, sleep)
 }
 
 // buildPayload baut den Payload: --argv verbatim als payload.argv,
@@ -304,20 +304,20 @@ func runWait(cfg Config, agent string, args []string, stdout, stderr io.Writer, 
 	if !ok {
 		return exitInfra
 	}
-	return waitJob(base, token, positional[0], *timeout, stdout, stderr, sleep)
+	return waitJob(cfg, base, token, positional[0], *timeout, stdout, stderr, sleep)
 }
 
 // waitJob pollt GET /jobs/{id}: 1s/2s/4s, dann staendig 4s, bis terminal
 // oder der Deckel faellt. Nicht terminal nach Deckel: laut, Exit 2 — der
 // Job laeuft auf dem Diener weiter.
-func waitJob(base, token, jobID string, timeoutS int, stdout, stderr io.Writer, sleep sleepFunc) int {
+func waitJob(cfg Config, base, token, jobID string, timeoutS int, stdout, stderr io.Writer, sleep sleepFunc) int {
 	url := base + "/api/v1/jobs/" + url.PathEscape(jobID)
 	// Logische Zeit statt Wanduhr: die Summe der Warte-Intervalle zaehlt
 	// gegen den Deckel (mit injizierter Sleep ist das deterministisch).
 	var elapsed time.Duration
 	delays := append([]time.Duration{}, waitPollDelays...)
 	for {
-		status, body, err := do(http.MethodGet, url, token, nil)
+		status, body, err := cfg.do(http.MethodGet, url, token, nil)
 		if err != nil {
 			fmt.Fprintf(stderr, "lauter Fehler: Poll Host %s Job %s: %v\n", base, jobID, err)
 			return exitInfra
@@ -379,7 +379,7 @@ func runSimple(cfg Config, agent, name, method, path string, args []string, stdo
 	if jobID != "" {
 		url += url2Escape(jobID) + suffix
 	}
-	status, body, err := do(method, url, token, nil)
+	status, body, err := cfg.do(method, url, token, nil)
 	if err != nil {
 		fmt.Fprintln(stderr, "lauter Fehler:", err)
 		return exitInfra
@@ -432,7 +432,7 @@ func runJobs(cfg Config, agent string, args []string, stdout, stderr io.Writer) 
 	if len(q) > 0 {
 		u += "?" + q.Encode()
 	}
-	status, body, err := do(http.MethodGet, u, token, nil)
+	status, body, err := cfg.do(http.MethodGet, u, token, nil)
 	if err != nil {
 		fmt.Fprintln(stderr, "lauter Fehler:", err)
 		return exitInfra
@@ -450,7 +450,7 @@ func runJobs(cfg Config, agent string, args []string, stdout, stderr io.Writer) 
 func runFleet(cfg Config, stdout, stderr io.Writer) int {
 	for _, name := range sortedHosts(cfg) {
 		u := strings.TrimRight(cfg.Hosts[name], "/") + "/health"
-		status, body, err := do(http.MethodGet, u, "", nil)
+		status, body, err := cfg.do(http.MethodGet, u, "", nil)
 		switch {
 		case err != nil:
 			fmt.Fprintf(stdout, "%s: FEHLER — %v\n", name, err)

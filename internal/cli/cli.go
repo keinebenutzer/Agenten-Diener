@@ -12,6 +12,8 @@
 package cli
 
 import (
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -27,6 +29,11 @@ type Config struct {
 	Hosts    map[string]string `json:"hosts"`
 	Agent    string            `json:"agent"`
 	TokenDir string            `json:"token_dir"`
+	// CaCert ist optional: Pfad zu einer CA-Datei (PEM), gegen die
+	// https-Diener geprueft werden (Pin der eigenen tls-init-CA). Ohne
+	// Feld nutzt der Client die System-Roots; ein CA-gepinnter Diener
+	// scheitert dann laut am Transport — kein stilles Unsicher-Machen.
+	CaCert string `json:"ca_cert,omitempty"`
 }
 
 // exampleConfig ist das Beispiel im Fehler bei fehlender Config-Datei.
@@ -54,6 +61,9 @@ func LoadConfig(path, home string) (Config, error) {
 	}
 	if cfg.TokenDir != "" {
 		cfg.TokenDir = paths.ExpandTilde(cfg.TokenDir, home)
+	}
+	if cfg.CaCert != "" {
+		cfg.CaCert = paths.ExpandTilde(cfg.CaCert, home)
 	}
 	if len(cfg.Hosts) == 0 {
 		return cfg, fmt.Errorf("Fleet-Config %s enthaelt keine hosts — Beispiel: %s", path, exampleConfig)
@@ -136,9 +146,33 @@ type request struct {
 	Payload    json.RawMessage `json:"payload"`
 }
 
+// httpClient baut den HTTP-Client fuer diese Fleet-Config: ohne ca_cert
+// die System-Roots, mit ca_cert genau diese CA als Root. Fehlende oder
+// unlesbare CA-Datei ist ein lauter Fehler — kein Rueckfall auf unsicher.
+func (c Config) httpClient() (*http.Client, error) {
+	if c.CaCert == "" {
+		return http.DefaultClient, nil
+	}
+	pem, err := os.ReadFile(c.CaCert)
+	if err != nil {
+		return nil, fmt.Errorf("ca_cert %s nicht lesbar: %v", c.CaCert, err)
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(pem) {
+		return nil, fmt.Errorf("ca_cert %s enthaelt kein gueltiges PEM-Zertifikat", c.CaCert)
+	}
+	return &http.Client{Transport: &http.Transport{
+		TLSClientConfig: &tls.Config{RootCAs: pool},
+	}}, nil
+}
+
 // do fuehrt einen HTTP-Request gegen einen Diener aus (X-Diener-Token
 // sofern token nicht leer) und liefert Statuscode plus Koerper.
-func do(method, url, token string, body io.Reader) (int, string, error) {
+func (c Config) do(method, url, token string, body io.Reader) (int, string, error) {
+	client, err := c.httpClient()
+	if err != nil {
+		return 0, "", err
+	}
 	req, err := http.NewRequest(method, url, body)
 	if err != nil {
 		return 0, "", fmt.Errorf("Request %s %s unbaubar: %v", method, url, err)
@@ -147,7 +181,7 @@ func do(method, url, token string, body io.Reader) (int, string, error) {
 		req.Header.Set("X-Diener-Token", token)
 	}
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return 0, "", fmt.Errorf("Transport zu %s fehlgeschlagen: %v", url, err)
 	}

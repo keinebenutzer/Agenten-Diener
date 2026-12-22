@@ -58,7 +58,15 @@ type API struct {
 	backendReason string
 	started       time.Time
 	handler       http.Handler
+	// tls true, wenn der Daemon per ListenAndServeTLS lauscht —
+	// /health meldet es clients nicht sichtbar ohne Token.
+	tls bool
 }
+
+// SetTLS meldet der API, dass der Server TLS ausliefern wird (Addon-
+// Plan Task A): /health antwortet dann "tls": true. Reine Anzeigedichte,
+// gesetzt vom main vor dem Serve.
+func (a *API) SetTLS(on bool) { a.tls = on }
 
 // New verdrahtet Store, Registry, Worker und Journal zu einer API.
 // version/backend/backendReason fuellen /health (backend_reason erklaert
@@ -118,8 +126,9 @@ func denyStatus(w http.ResponseWriter, code int, format string, args ...any) {
 	writeJSON(w, code, map[string]string{"error": fmt.Sprintf(format, args...)})
 }
 
-// handleHealth ist die einzige freie Route: alive, Version, Uptime und
-// die Backend-Wahl samt Grund.
+// handleHealth ist die einzige freie Route: alive, Version, Uptime,
+// die Backend-Wahl samt Grund und der Transportschalter tls (Task A:
+// ohne Token sichtbar, damit Clients wissen, was sie erwarten).
 func (a *API) handleHealth(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":         "ok",
@@ -127,6 +136,7 @@ func (a *API) handleHealth(w http.ResponseWriter, r *http.Request) {
 		"uptime_sec":     int64(time.Since(a.started).Seconds()),
 		"backend":        a.backend,
 		"backend_reason": a.backendReason,
+		"tls":            a.tls,
 	})
 }
 

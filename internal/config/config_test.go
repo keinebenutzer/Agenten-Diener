@@ -200,3 +200,91 @@ func TestLoadRejectsInvalidValues(t *testing.T) {
 		})
 	}
 }
+
+// --- Task 21: DIENER_PORT-Umgebungs-Override ---
+
+func TestPortSourceDefault(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("DIENER_PORT", "")
+	p := writeTempConfig(t, "{}")
+	cfg, err := Load(p)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.Port != 8471 {
+		t.Errorf("Port = %d, erwartet 8471", cfg.Port)
+	}
+	if cfg.PortSource != "default" {
+		t.Errorf("PortSource = %q, erwartet %q", cfg.PortSource, "default")
+	}
+}
+
+func TestPortSourceConfig(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("DIENER_PORT", "")
+	p := writeTempConfig(t, `{"port": 9000}`)
+	cfg, err := Load(p)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.Port != 9000 {
+		t.Errorf("Port = %d, erwartet 9000", cfg.Port)
+	}
+	if cfg.PortSource != "config" {
+		t.Errorf("PortSource = %q, erwartet %q", cfg.PortSource, "config")
+	}
+}
+
+func TestPortSourceVariableWins(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("DIENER_PORT", "7777")
+	p := writeTempConfig(t, `{"port": 9000}`)
+	cfg, err := Load(p)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.Port != 7777 {
+		t.Errorf("Port = %d, erwartet 7777 (Variable gewinnt)", cfg.Port)
+	}
+	if cfg.PortSource != "variable" {
+		t.Errorf("PortSource = %q, erwartet %q", cfg.PortSource, "variable")
+	}
+}
+
+func TestPortSourceVariableInvalid(t *testing.T) {
+	for _, bad := range []string{"0", "abc", "-5", "65536"} {
+		t.Run(bad, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("DIENER_PORT", bad)
+			p := writeTempConfig(t, `{"port": 9000}`)
+			cfg, err := Load(p)
+			if err == nil {
+				t.Fatalf("Load mit DIENER_PORT=%q: erwartet Fehler, bekommen Port=%d", bad, cfg.Port)
+			}
+			if !strings.Contains(err.Error(), "DIENER_PORT") {
+				t.Errorf("Fehler nennt DIENER_PORT nicht: %v", err)
+			}
+		})
+	}
+}
+
+func TestPortSourceVariableEmptyIgnored(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("DIENER_PORT", "")
+	p := writeTempConfig(t, `{"port": 9000}`)
+	cfg, err := Load(p)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.Port != 9000 {
+		t.Errorf("Port = %d, erwartet 9000 (leere Variable = nicht gesetzt)", cfg.Port)
+	}
+	if cfg.PortSource != "config" {
+		t.Errorf("PortSource = %q, erwartet %q", cfg.PortSource, "config")
+	}
+}

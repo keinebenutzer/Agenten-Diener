@@ -8,9 +8,20 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 
 	"agenten-diener/internal/paths"
 )
+
+// TLSConfig sind die Pfade zum Server-Zertifikat und zum Schluessel,
+// mit denen der Daemon per ListenAndServeTLS lauscht. Zeigt das tls-
+// Feld in der Config auf so ein Paar (oder auf ein unvollstaendiges),
+// ist TLS AN — beide Pfade sind dann Pflicht.
+type TLSConfig struct {
+	Cert string `json:"cert"`
+	Key  string `json:"key"`
+}
 
 // Config ist die vollstaendige Diener-Konfiguration.
 type Config struct {
@@ -22,10 +33,19 @@ type Config struct {
 	DienerID       string   `json:"diener_id"`
 	DropWindowSec  int      `json:"drop_window_sec"`
 	MaxDropBytes   int      `json:"max_drop_bytes"`
+	// TLS ist nil, solange das tls-Feld fehlt (Default: nacktes HTTP).
+	// Ist es gesetzt, sind cert und key Pflicht — fehlt eines, ist es
+	// ein lauter Konfigurationsfehler (kein HTTP-Notbetrieb).
+	TLS *TLSConfig `json:"tls,omitempty"`
 	// JobDefaultTimeoutSec ist der Ersatz-Timeout fuer Jobs ohne
 	// timeout_sec (I-2: 0 wuerde "fuer immer blockieren" bedeuten).
 	// Muss > 0 sein.
 	JobDefaultTimeoutSec int `json:"job_default_timeout_sec"`
+
+	// PortSource nennt, woher der effektive Port stammt: "variable"
+	// (DIENER_PORT), "config" (config.json) oder "default" (8471).
+	// Reine Laufzeitinfo, kein JSON-Feld.
+	PortSource string `json:"-"`
 }
 
 // fileConfig spiegelt die JSON-Datei mit Pointern, damit "feld fehlt"
@@ -40,6 +60,15 @@ type fileConfig struct {
 	DropWindowSec        *int      `json:"drop_window_sec"`
 	MaxDropBytes         *int      `json:"max_drop_bytes"`
 	JobDefaultTimeoutSec *int      `json:"job_default_timeout_sec"`
+	TLS                  *fileTLS  `json:"tls"`
+}
+
+// fileTLS ist die tls-Unterschrift der JSON-Datei: null/fehlend = TLS
+// aus; ein Objekt (auch ein leeres oder halbstaendiges) = TLS an und
+// cert+key Pflicht.
+type fileTLS struct {
+	Cert *string `json:"cert"`
+	Key  *string `json:"key"`
 }
 
 // Defaults gemäss Phase-1-Plan (Task 1, Step 3).
@@ -95,6 +124,26 @@ func Load(path string) (*Config, error) {
 
 	if file.Port != nil {
 		cfg.Port = *file.Port
+		cfg.PortSource = "config"
+	} else {
+		cfg.PortSource = "default"
+	}
+
+	// DIENER_PORT (Task 21): Umgebungs-Override mit hoechster Prioritaet
+	// (DIENER_PORT > config.json > Default 8471). Leere Variable zaehlt
+	// als nicht gesetzt. Ungueltig (kein Integer, <1, >65535) ist ein
+	// lauter Fehler — stilles Retten gibt es keins; der Aufrufer (main)
+	// beendet mit Exit != 0.
+	if raw, ok := os.LookupEnv("DIENER_PORT"); ok && raw != "" {
+		p, err := strconv.Atoi(raw)
+		if err != nil {
+			return nil, fmt.Errorf("DIENER_PORT=%q ist keine gueltige Zahl: %w", raw, err)
+		}
+		if p < 1 || p > 65535 {
+			return nil, fmt.Errorf("DIENER_PORT=%q liegt nicht in 1..65535", raw)
+		}
+		cfg.Port = p
+		cfg.PortSource = "variable"
 	}
 	if file.MaxConcurrency != nil {
 		cfg.MaxConcurrency = *file.MaxConcurrency
@@ -113,6 +162,34 @@ func Load(path string) (*Config, error) {
 	}
 	if file.JobDefaultTimeoutSec != nil {
 		cfg.JobDefaultTimeoutSec = *file.JobDefaultTimeoutSec
+	}
+
+	// TLS (Addon): Feld fehlt oder null -> nil (HTTP wie bisher). Ein
+	// Objekt — auch {"tls":{}} oder halbstaendig — schaltet TLS an und
+	// verlangt cert UND key. Leere Werte oder fehlende Haelfte sind ein
+	// lauter Fehler, kein stiller HTTP-Rueckfall.
+	if file.TLS != nil {
+		cert, key := "", ""
+		if file.TLS.Cert != nil {
+			cert = *file.TLS.Cert
+		}
+		if file.TLS.Key != nil {
+			key = *file.TLS.Key
+		}
+		if cert == "" || key == "" {
+			fehlend := make([]string, 0, 2)
+			if cert == "" {
+				fehlend = append(fehlend, "cert")
+			}
+			if key == "" {
+				fehlend = append(fehlend, "key")
+			}
+			return nil, fmt.Errorf("config %s: tls ist gesetzt, aber feld/felder %s fehlen (leer) — tls braucht BEIDE pfade (cert und key); zum Deaktivieren das tls-Feld ganz entfernen oder mit \"diener setup --tls-init\" erzeugen", path, strings.Join(fehlend, " und "))
+		}
+		cfg.TLS = &TLSConfig{
+			Cert: paths.ExpandTilde(cert, cfg.Home),
+			Key:  paths.ExpandTilde(key, cfg.Home),
+		}
 	}
 
 	// AllowedRoots: explizite Liste (Tilde expandiert, kein
@@ -179,6 +256,7 @@ func Defaults() *Config {
 		MaxDropBytes:         defaultMaxDropBytes,
 		JobDefaultTimeoutSec: defaultJobDefaultTimeout,
 		AllowedRoots:         roots,
+		PortSource:           "default",
 	}
 }
 

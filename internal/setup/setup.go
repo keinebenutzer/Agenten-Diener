@@ -7,6 +7,7 @@ package setup
 
 import (
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -31,7 +32,7 @@ type Check struct {
 
 // RunChecks fuehrt alle Pruefpunkte aus und liefert sie in fester
 // Reihenfolge: backend, tmux, port, systemd/linger, verzeichnisse,
-// allowed_roots. Read-only: es wird nichts angelegt ausser den von
+// allowed_roots, tls. Read-only: es wird nichts angelegt ausser den von
 // supervisor.Available() vorgesehenen Probe-Unterverzeichnissen in der
 // EIGENEN Cgroup (eigener Teilbaum) und Beschreibbarkeits-Probedateien
 // im eigenen Home, die sofort wieder entfernt werden.
@@ -43,6 +44,7 @@ func RunChecks(cfg *config.Config, selfExe string) []Check {
 	checks = append(checks, checkSystemd())
 	checks = append(checks, CheckDirs(cfg.Home)...)
 	checks = append(checks, CheckRoots(cfg.AllowedRoots)...)
+	checks = append(checks, CheckTLS(cfg))
 	return checks
 }
 
@@ -304,47 +306,102 @@ WantedBy=default.target
 `
 }
 
+// InstallOpts sind die Einbauhaken der Installation (Addon-Plan Task C):
+// In/Out fuer die interaktive TLS-Frage und IsTTY fuer die TTY-
+// Erkennung. Zero-Wert = Produktion: echte stdin/stdout, echte TTY-
+// Erkennung, --yes aus dem Flag.
+type InstallOpts struct {
+	In    io.Reader   // nil = os.Stdin
+	Out   io.Writer   // nil = os.Stdout
+	Err   io.Writer   // nil = os.Stderr
+	IsTTY func() bool // nil = echte TTY-Erkennung
+	Yes   bool        // --yes: Fragen mit Default beantworten (TLS = N)
+}
+
+func (o InstallOpts) in() io.Reader {
+	if o.In != nil {
+		return o.In
+	}
+	return os.Stdin
+}
+
+func (o InstallOpts) out() io.Writer {
+	if o.Out != nil {
+		return o.Out
+	}
+	return os.Stdout
+}
+
+func (o InstallOpts) err() io.Writer {
+	if o.Err != nil {
+		return o.Err
+	}
+	return os.Stderr
+}
+
 // Install fuehrt die Installation aus (nur bei explizitem --install):
-// Verzeichnisse, Config-Skelett (niemals ueberschreibend), systemd
-// --user-Unit + enable, linger, tmux via sudo -n. Der Daemon wird NICHT
-// gestartet. Rueckgabe ist der Exit-Code.
-func Install(cfg *config.Config, selfExe, cfgPath string) int {
+// Verzeichnisse, Config-Skelett (niemals ueberschreibend), TLS-Frage,
+// systemd --user-Unit + enable, linger, tmux via sudo -n. Der Daemon
+// wird NICHT gestartet. Rueckgabe ist der Exit-Code.
+func Install(cfg *config.Config, selfExe, cfgPath string, opts InstallOpts) int {
 	base := filepath.Join(cfg.Home, ".agenten-diener")
+	in, out, errW := opts.in(), opts.out(), opts.err()
 	failed := false
 
 	// 1) Verzeichnisse.
 	for _, dir := range []string{base, filepath.Join(base, "scripts"), filepath.Join(base, "logs")} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
-			fmt.Fprintf(os.Stderr, "INSTALL-FEHLER Verzeichnis %s: %v\n", dir, err)
+			fmt.Fprintf(errW, "INSTALL-FEHLER Verzeichnis %s: %v\n", dir, err)
 			failed = true
 			continue
 		}
-		fmt.Printf("install: Verzeichnis bereit: %s\n", dir)
+		fmt.Fprintf(out, "install: Verzeichnis bereit: %s\n", dir)
 	}
 
 	// 2) Config-Skelett — bestehende Config wird niemals ueberschrieben.
 	wrote, err := WriteConfigSkeleton(cfgPath)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "INSTALL-FEHLER Config: %v\n", err)
+		fmt.Fprintf(errW, "INSTALL-FEHLER Config: %v\n", err)
 		failed = true
 	} else if wrote {
-		fmt.Printf("install: Config-Skelett geschrieben: %s\n", cfgPath)
+		fmt.Fprintf(out, "install: Config-Skelett geschrieben: %s\n", cfgPath)
 	} else {
-		fmt.Printf("install: Config existiert bereits — NICHT veraendert: %s\n", cfgPath)
+		fmt.Fprintf(out, "install: Config existiert bereits — NICHT veraendert: %s\n", cfgPath)
+	}
+
+	// 2b) TLS (Addon, Task C): die Frage. J -> tls-init + tls-Feld in
+	// der Config; N (Default) -> nichts. Keine versteckte Kette: jeder
+	// Zweig sagt, was decided wurde.
+	if AskTLS(in, out, opts.Yes, opts.IsTTY) {
+		tlsDir := TLSDir(cfg.Home)
+		if err := os.MkdirAll(tlsDir, 0o700); err != nil {
+			fmt.Fprintf(errW, "INSTALL-FEHLER TLS-Verzeichnis %s: %v\n", tlsDir, err)
+			failed = true
+		} else {
+			res, err := InitTLS(cfg, cfgPath, out)
+			if err != nil {
+				fmt.Fprintf(errW, "INSTALL-FEHLER TLS-Initialisierung: %v\n", err)
+				failed = true
+			} else {
+				fmt.Fprintf(out, "install: TLS aktiviert (cert: %s, key: %s, CA: %s, gueltig bis %s)\n",
+					res.CertPath, res.KeyPath, res.CAPath, res.NotAfter.Format("2006-01-02"))
+				fmt.Fprintf(out, "WICHTIG: Die Config hat jetzt ein tls-Feld — der Daemon laeuft ab dem naechsten Start per HTTPS. Client: curl --cacert %s https://<maschine>:<port>/health\n", res.CAPath)
+			}
+		}
 	}
 
 	// 3) Binary nach ~/.local/bin, wenn es dort noch nicht liegt.
 	targetBin := filepath.Join(cfg.Home, ".local", "bin", "agenten-diener")
 	if selfExe != "" && selfExe != targetBin {
 		if err := copyExecutable(selfExe, targetBin); err != nil {
-			fmt.Fprintf(os.Stderr, "INSTALL-FEHLER Binary: %v\n", err)
+			fmt.Fprintf(errW, "INSTALL-FEHLER Binary: %v\n", err)
 			failed = true
 		} else {
-			fmt.Printf("install: Binary kopiert: %s -> %s\n", selfExe, targetBin)
+			fmt.Fprintf(out, "install: Binary kopiert: %s -> %s\n", selfExe, targetBin)
 		}
 	}
 	if _, err := os.Stat(targetBin); err != nil {
-		fmt.Fprintf(os.Stderr, "INSTALL-FEHLER Binary %s fehlt: %v\n", targetBin, err)
+		fmt.Fprintf(errW, "INSTALL-FEHLER Binary %s fehlt: %v\n", targetBin, err)
 		failed = true
 	}
 
@@ -352,52 +409,52 @@ func Install(cfg *config.Config, selfExe, cfgPath string) int {
 	unitDir := filepath.Join(cfg.Home, ".config", "systemd", "user")
 	unitPath := filepath.Join(unitDir, "agenten-diener.service")
 	if err := os.MkdirAll(unitDir, 0o755); err != nil {
-		fmt.Fprintf(os.Stderr, "INSTALL-FEHLER Unit-Ordner %s: %v\n", unitDir, err)
+		fmt.Fprintf(errW, "INSTALL-FEHLER Unit-Ordner %s: %v\n", unitDir, err)
 		failed = true
 	} else if err := os.WriteFile(unitPath, []byte(RenderUnit()), 0o644); err != nil {
-		fmt.Fprintf(os.Stderr, "INSTALL-FEHLER Unit %s: %v\n", unitPath, err)
+		fmt.Fprintf(errW, "INSTALL-FEHLER Unit %s: %v\n", unitPath, err)
 		failed = true
 	} else {
-		fmt.Printf("install: Unit geschrieben: %s\n", unitPath)
-		fmt.Println("WICHTIG nach Upgrade: bestehende Units haben noch Restart=on-failure — die haelt den Daemon nach einem self_restart (Exit 0) NICHT oben. Nach jedem Binary-Upgrade dieses setup --install ERNEUT ausfuehren (schreibt die Unit mit Restart=always + RestartSec=2 neu), BEVOR self_restart genutzt wird.")
+		fmt.Fprintf(out, "install: Unit geschrieben: %s\n", unitPath)
+		fmt.Fprintln(out, "WICHTIG nach Upgrade: bestehende Units haben noch Restart=on-failure — die haelt den Daemon nach einem self_restart (Exit 0) NICHT oben. Nach jedem Binary-Upgrade dieses setup --install ERNEUT ausfuehren (schreibt die Unit mit Restart=always + RestartSec=2 neu), BEVOR self_restart genutzt wird.")
 	}
 	if err := runLoud("systemctl", "--user", "daemon-reload"); err != nil {
-		fmt.Fprintf(os.Stderr, "INSTALL-FEHLER daemon-reload: %v\n", err)
+		fmt.Fprintf(errW, "INSTALL-FEHLER daemon-reload: %v\n", err)
 		failed = true
 	} else {
-		fmt.Println("install: systemctl --user daemon-reload ausgefuehrt")
+		fmt.Fprintln(out, "install: systemctl --user daemon-reload ausgefuehrt")
 	}
 	if err := runLoud("systemctl", "--user", "enable", "agenten-diener.service"); err != nil {
-		fmt.Fprintf(os.Stderr, "INSTALL-FEHLER enable: %v\n", err)
+		fmt.Fprintf(errW, "INSTALL-FEHLER enable: %v\n", err)
 		failed = true
 	} else {
-		fmt.Println("install: agenten-diener.service enabled (NICHT gestartet — Start ist ein eigener, expliziter Schritt)")
+		fmt.Fprintln(out, "install: agenten-diener.service enabled (NICHT gestartet — Start ist ein eigener, expliziter Schritt)")
 	}
 
 	// 5) Linger.
 	if err := runLoud("loginctl", "enable-linger", currentUser()); err != nil {
-		fmt.Fprintf(os.Stderr, "INSTALL-FEHLER linger: %v\n", err)
+		fmt.Fprintf(errW, "INSTALL-FEHLER linger: %v\n", err)
 		failed = true
 	} else {
-		fmt.Printf("install: Linger gesetzt fuer %q (Daemon ueberlebt Reboot ohne Anmeldung)\n", currentUser())
+		fmt.Fprintf(out, "install: Linger gesetzt fuer %q (Daemon ueberlebt Reboot ohne Anmeldung)\n", currentUser())
 	}
 
 	// 6) tmux — root-Pflichtig: nur sudo -n, sonst lauter Hinweis.
 	if _, err := exec.LookPath("tmux"); err != nil {
-		fmt.Println("install: tmux fehlt — Versuch: sudo -n apt-get install -y tmux")
+		fmt.Fprintln(out, "install: tmux fehlt — Versuch: sudo -n apt-get install -y tmux")
 		if err := runLoud("sudo", "-n", "apt-get", "install", "-y", "tmux"); err != nil {
-			fmt.Fprintf(os.Stderr, "INSTALL-FEHLER tmux konnte nicht ohne Passwort-Prompt installiert werden (%v) — BITTE SELBST AUSFUEHREN: sudo apt-get install -y tmux\n", err)
+			fmt.Fprintf(errW, "INSTALL-FEHLER tmux konnte nicht ohne Passwort-Prompt installiert werden (%v) — BITTE SELBST AUSFUEHREN: sudo apt-get install -y tmux\n", err)
 			failed = true
 		} else {
-			fmt.Println("install: tmux installiert")
+			fmt.Fprintln(out, "install: tmux installiert")
 		}
 	}
 
 	if failed {
-		fmt.Fprintln(os.Stderr, "setup: INSTALLATION UNVOLLSTAENDIG — siehe INSTALL-FEHLER oben; die Pruefung zeigt den Stand: diener setup --check")
+		fmt.Fprintln(errW, "setup: INSTALLATION UNVOLLSTAENDIG — siehe INSTALL-FEHLER oben; die Pruefung zeigt den Stand: diener setup --check")
 		return 1
 	}
-	fmt.Println("setup: Installation abgeschlossen. Der Daemon wurde NICHT gestartet — Start (explizit): systemctl --user start agenten-diener.service")
+	fmt.Fprintln(out, "setup: Installation abgeschlossen. Der Daemon wurde NICHT gestartet — Start (explizit): systemctl --user start agenten-diener.service")
 	return 0
 }
 
