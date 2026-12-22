@@ -111,17 +111,20 @@ type securityAttributes struct {
 	_                  [4]byte
 }
 
+// jobObjectBasicLimitInformation = JOBOBJECT_BASIC_LIMIT_INFORMATION.
+// Windows-Layout x64 (40 Bytes): nach zwei LONGLONG folgen DWORD
+// LimitFlags, DWORD ActiveProcessLimit, ULONG_PTR Affinity, DWORD
+// PriorityClass, DWORD SchedulingClass — ohne Polsterung. (Vorheriger
+// Defekt: ActiveProcessLimit als uintptr + Padding = 56 Bytes,
+// SetInformationJobObject antwortete ERROR_BAD_LENGTH.)
 type jobObjectBasicLimitInformation struct {
 	perProcessUserTimeLimit int64
 	perJobUserTimeLimit     int64
 	limitFlags              uint32
-	_                       [4]byte
-	activeProcessLimit      uintptr
+	activeProcessLimit      uint32
 	affinity                uintptr
 	priorityClass           uint32
-	_                       [4]byte
 	schedulingClass         uint32
-	_                       [4]byte
 }
 
 type jobObjectExtendedLimitInformation struct {
