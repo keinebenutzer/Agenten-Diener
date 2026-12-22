@@ -194,3 +194,82 @@ func TestAddAgentDuplicateTokenHash(t *testing.T) {
 		t.Fatal("doppelter token_hash wollte Fehler (UNIQUE)")
 	}
 }
+
+// TestAddAgentIdempotenz: zweiter Anruf mit demselben Agenten und
+// demselben Token ist der Installer-Wiederholungsfall — Erfolg mit
+// Meldung, kein SQLite-Crash (Realbefund Sandbox-Smoke 22.12.).
+func TestAddAgentIdempotenz(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "test.db")
+	tokenPath := filepath.Join(dir, "token")
+	fixed := strings.Repeat("d", 64)
+	if err := os.WriteFile(tokenPath, []byte(fixed+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"--agent-id", "hermes", "--type", "cli", "--host", "h1", "--db", dbPath, "--token-file", tokenPath}
+	if _, _, code := runAdminCapture(t, func() int { return adminAddAgent(args) }); code != 0 {
+		t.Fatalf("erster Anruf: Exit %d", code)
+	}
+	_, errOut, code := runAdminCapture(t, func() int { return adminAddAgent(args) })
+	if code != 0 {
+		t.Fatalf("zweiter Anruf muss Erfolg sein, Exit %d: %s", code, errOut)
+	}
+	if !strings.Contains(errOut, "nichts geaendert") {
+		t.Errorf("Idempotenz-Meldung fehlt: %s", errOut)
+	}
+}
+
+// TestAddAgentTokenandererAgent: ein Token, der schon von einem
+// anderen Agenten benutzt wird, bleibt ein lauter Fehler.
+func TestAddAgentTokenandererAgent(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "test.db")
+	tokenPath := filepath.Join(dir, "token")
+	fixed := strings.Repeat("e", 64)
+	if err := os.WriteFile(tokenPath, []byte(fixed+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, code := runAdminCapture(t, func() int {
+		return adminAddAgent([]string{"--agent-id", "hermes", "--type", "cli", "--host", "h1", "--db", dbPath, "--token-file", tokenPath})
+	}); code != 0 {
+		t.Fatal("erster Anruf fehlgeschlagen")
+	}
+	_, errOut, code := runAdminCapture(t, func() int {
+		return adminAddAgent([]string{"--agent-id", "anderer", "--type", "cli", "--host", "h1", "--db", dbPath, "--token-file", tokenPath})
+	})
+	if code == 0 {
+		t.Fatal("Tokenklau auf anderen Agenten muss fehlschlagen")
+	}
+	if !strings.Contains(errOut, "bereits von Agent") {
+		t.Errorf("klare Kollisionsmeldung fehlt: %s", errOut)
+	}
+}
+
+// TestAddAgentAndererToken: derselbe Agentname mit anderem Token ist
+// kein Anlegefall — die Meldung nennt rotate-token als Weg.
+func TestAddAgentAndererToken(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "test.db")
+	tok1 := filepath.Join(dir, "token1")
+	tok2 := filepath.Join(dir, "token2")
+	if err := os.WriteFile(tok1, []byte(strings.Repeat("a", 64)+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(tok2, []byte(strings.Repeat("b", 64)+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, code := runAdminCapture(t, func() int {
+		return adminAddAgent([]string{"--agent-id", "hermes", "--type", "cli", "--host", "h1", "--db", dbPath, "--token-file", tok1})
+	}); code != 0 {
+		t.Fatal("erster Anruf fehlgeschlagen")
+	}
+	_, errOut, code := runAdminCapture(t, func() int {
+		return adminAddAgent([]string{"--agent-id", "hermes", "--type", "cli", "--host", "h1", "--db", dbPath, "--token-file", tok2})
+	})
+	if code == 0 {
+		t.Fatal("anderer Token fuer bestehenden Agenten darf nicht still anlegen")
+	}
+	if !strings.Contains(errOut, "rotate-token") {
+		t.Errorf("Meldung muss rotate-token nennen: %s", errOut)
+	}
+}

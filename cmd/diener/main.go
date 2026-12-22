@@ -397,6 +397,35 @@ func adminAddAgent(args []string) int {
 		TokenHash:  tokenHash(token),
 		Active:     true,
 	}
+	// Idempotenz: den Installer erneut laufen zu lassen ist der
+	// Normalfall (Realbefund Sandbox-Smoke 22.12.: SQLite meldete
+	// token_hash-Crash, der Installer-Abbruch war unverdaulich).
+	// Gleicher Agent + gleicher Token = Erfolg mit Meldung. Jede
+	// andere Kollision bleibt laut: anderer Token fuer denselben
+	// Agenten -> rotate-token; Token bereits von anderem Agenten
+	// benutzt -> jeder Agent traegt seinen eigenen Token.
+	existing, err := st.GetAgent(*agentID)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "diener admin add-agent: %v\n", err)
+		return 1
+	}
+	if existing != nil {
+		if existing.TokenHash == agent.TokenHash {
+			fmt.Fprintf(os.Stderr, "Agent %q existiert mit diesem Token — nichts geaendert (DB: %s).\n", *agentID, dbPath)
+			return 0
+		}
+		fmt.Fprintf(os.Stderr, "diener admin add-agent: Agent %q existiert, aber mit anderem Token — dafuer ist rotate-token da, nicht erneutes Anlegen.\n", *agentID)
+		return 1
+	}
+	other, err := st.AgentByTokenHash(agent.TokenHash)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		fmt.Fprintf(os.Stderr, "diener admin add-agent: %v\n", err)
+		return 1
+	}
+	if other != nil {
+		fmt.Fprintf(os.Stderr, "diener admin add-agent: der Token wird bereits von Agent %q benutzt — jeder Agent braucht seinen eigenen Token.\n", other.AgentID)
+		return 1
+	}
 	if err := st.AddAgent(agent); err != nil {
 		fmt.Fprintf(os.Stderr, "diener admin add-agent: %v\n", err)
 		return 1

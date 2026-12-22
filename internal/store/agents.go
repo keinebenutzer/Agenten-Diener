@@ -52,6 +52,19 @@ func (s *Store) AddAgent(a *Agent) error {
 	return nil
 }
 
+// GetAgent liefert den Agenten zu agent_id — nil, wenn es ihn nicht
+// gibt (kein Fehler: der Aufrufer entscheidet ueber die Abwesenheit).
+func (s *Store) GetAgent(agentID string) (*Agent, error) {
+	a, err := s.scanAgent(s.db.QueryRow(`SELECT `+strings.Join(agentColumns, ", ")+` FROM agents WHERE agent_id = ?`, agentID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("store %q: GetAgent %q: %w", s.path, agentID, err)
+	}
+	return a, nil
+}
+
 // RotateToken ersetzt den Token-Hash eines Agenten.
 func (s *Store) RotateToken(agentID, newHash string) error {
 	if agentID == "" {
