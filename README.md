@@ -47,7 +47,9 @@ Ohne systemd (z. B. Devuan): Daemon manuell starten
 (`agenten-diener --config ~/.agenten-diener/config.json`) und den Start in die
 Init-Schicht des Systems eintragen.
 
-**Windows:** der Setup-Installer (`setup-<build>.exe`, elevated) legt den
+**Windows:** der Setup-Installer (`setup-<build>.exe`, elevated;
+TLS-Variante: `setup-tls-<build>.exe` — siehe „Optionale
+Transportverschlüsselung") legt den
 Dienst `agenten-diener` per mitgeliefertem NSSM an (NSSM 2.24.1 Win64,
 sha256-Pin im Installer, GPL-Lizenz daneben in `.agenten-diener\`:
 Starttyp Automatisch (**Boot ohne Anmeldung**), NSSM startet den Daemon bei
@@ -71,7 +73,7 @@ Konfiguration: `~/.agenten-diener/config.json` (Port Default 8471,
 `max_concurrency` Default 1, Backend `auto`, Timeout-Deckel
 `job_default_timeout_sec` 3600, Pfad-Whitelist `allowed_roots`).
 
-## Optionale Transportverschlüsselung (TLS, Linux)
+## Optionale Transportverschlüsselung (TLS)
 
 Default ist nacktes HTTP — im eigenen LAN schützt das Agent-Token. TLS ist ein
 optionales Addon pro Maschine, ohne Fallback in irgendeine Richtung: ohne
@@ -124,8 +126,18 @@ unlesbare CA-Datei ist ebenso ein lauter Fehler. Mehrere TLS-Maschinen: ihre
 Zertifikate pro Datei sind erlaubt). Die privaten Schlüssel (`ca.key`,
 `server.key`) verlassen die Zielmaschine nie.
 
-Auf Windows ist TLS nicht vorgesehen: ein `tls`-Feld in der Config ist dort
-ein Setup-Fehler (lauter Abbruch), der Windows-Dienst dient HTTP.
+**Windows:** dieselbe Bedienung — `setup --tls-init` auf der Maschine, der
+Daemon dient HTTPS. Der klickbare Installer gibt es in zwei Varianten:
+`agenten-diener-setup-<build>.exe` (HTTP, Default) und
+`agenten-diener-setup-tls-<build>.exe` (TLS-Variante: läuft nach der
+Installation `setup --tls-init` und dient ab dem ersten Start HTTPS).
+Ein Mischbetrieb beider Varianten in einer Flotte ist ausdrücklich möglich:
+jede Maschine dient, was ihre Variante sagt; die Fleet-Config trägt pro
+Host `http://` oder `https://`, das `ca_cert`-Bundle sammelt alle
+öffentlichen `ca.crt` der TLS-Maschinen. Direkt `agenten-diener setup
+--install` in einer Konsole stellt auch auf Windows die Frage
+`TLS aktivieren? (J/N) [N]`; der setup.exe-Kindprozess ist kein TTY und
+beantwortet sie mit dem Default N.
 
 ## Benutzung
 

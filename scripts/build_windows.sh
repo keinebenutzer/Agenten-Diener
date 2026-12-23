@@ -31,8 +31,17 @@ GOOS=windows GOARCH=amd64 go build -trimpath \
   -ldflags "-X main.embeddedVersion=${VERSION} -X main.embeddedSHA=${SHA}" \
   -o "dist/agenten-diener-setup-${VERSION}.exe" ./cmd/diener-setup
 
+# 4b) TLS-Variante (Nutzerentscheid 23.12.: eigene exe mit TLS im Namen).
+# Dieselbe Codebasis, ein zusaetzliches ldflags-Feld: der Installer
+# aktiviert nach der Installation setup --tls-init ueber den Diener.
+GOOS=windows GOARCH=amd64 go build -trimpath \
+  -ldflags "-X main.embeddedVersion=${VERSION} -X main.embeddedSHA=${SHA} -X main.tlsVariant=1" \
+  -o "dist/agenten-diener-setup-tls-${VERSION}.exe" ./cmd/diener-setup
+
 # 5) Belege.
-sha256sum "dist/agenten-diener-${VERSION}.exe" "dist/agenten-diener-setup-${VERSION}.exe"
+sha256sum "dist/agenten-diener-${VERSION}.exe" \
+          "dist/agenten-diener-setup-${VERSION}.exe" \
+          "dist/agenten-diener-setup-tls-${VERSION}.exe"
 ls -la dist/
 
 # 6) Platzhalter zuruecksetzen: das echte Embed bleibt nur im gebauten

@@ -33,6 +33,15 @@ var embeddedNssmLicense []byte
 var embeddedVersion = "dev"
 var embeddedSHA = ""
 
+// tlsVariant schaltet die TLS-Variante des Installers frei (Nutzerentscheid
+// 23.12.: eigene exe mit TLS im Namen, damit der Endnutzer keinen
+// Mischbetrieb mehr hat). Gebaut wird dieselbe Codebasis zweimal —
+// scripts/build_windows.sh haengt -X main.tlsVariant=1 nur an die
+// agenten-diener-setup-tls-<version>.exe. Die Variante aktiviert nach der
+// Installation setup --tls-init ueber den Diener selbst; der HTTP-Default
+// bleibt unangetastet, solange das Flag leer ist.
+var tlsVariant = ""
+
 func init() {
 	data, err := embeddedFS.ReadFile("embed/agenten-diener.exe")
 	if err != nil {

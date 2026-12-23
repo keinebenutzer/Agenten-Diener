@@ -215,3 +215,119 @@ func TestInstallTLSYesNonInteractive(t *testing.T) {
 		t.Errorf("--yes-Zeile fehlt:\n%s", out.String())
 	}
 }
+
+// TestInstallTLSStepFieldAn: tls-Feld vorhanden + gueltiges Cert -> der
+// gemeinsame Schritt meldet "TLS: an" und stellt die Frage NICHT nochmal
+// (Windows-Parity: Re-Installation ueberlebt TLS, ohne es zu fragen).
+func TestInstallTLSStepFieldAn(t *testing.T) {
+	home := t.TempDir()
+	cfgPath := filepath.Join(home, "config.json")
+	cfg := config.Defaults()
+	cfg.Home = home
+	var initOut bytes.Buffer
+	if _, err := InitTLS(cfg, cfgPath, &initOut); err != nil {
+		t.Fatalf("InitTLS: %v", err)
+	}
+	loaded, err := config.Load(cfgPath)
+	if err != nil {
+		t.Fatalf("config.Load: %v", err)
+	}
+	if loaded.TLS == nil {
+		t.Fatal("tls-Feld fehlt nach InitTLS")
+	}
+	var out, errOut bytes.Buffer
+	failed := InstallTLSStep(loaded, cfgPath, InstallOpts{
+		In:    strings.NewReader("N\n"), // waere zu beantworten — darf gar nicht gestellt werden
+		Out:   &out,
+		Err:   &errOut,
+		IsTTY: func() bool { return true },
+	})
+	if failed {
+		t.Fatalf("InstallTLSStep meldete failed; Output:\n%s\nFehler:\n%s", out.String(), errOut.String())
+	}
+	if !strings.Contains(out.String(), "TLS: an") {
+		t.Errorf("Ausgabe meldet 'TLS: an' nicht:\n%s", out.String())
+	}
+	if strings.Contains(out.String(), "TLS aktivieren?") {
+		t.Errorf("Frage wurde trotz vorhandenem Feld gestellt:\n%s", out.String())
+	}
+}
+
+// TestInstallTLSStepFieldKaputt: tls-Feld zeigt auf ein fehlendes Cert ->
+// INSTALL-FEHLER (laut), nicht stilles Weitermachen.
+func TestInstallTLSStepFieldKaputt(t *testing.T) {
+	home := t.TempDir()
+	cfg := config.Defaults()
+	cfg.Home = home
+	cfg.TLS = &config.TLSConfig{
+		Cert: filepath.Join(home, ".agenten-diener", "tls", "server.crt"),
+		Key:  filepath.Join(home, ".agenten-diener", "tls", "server.key"),
+	}
+	var out, errOut bytes.Buffer
+	failed := InstallTLSStep(cfg, filepath.Join(home, "config.json"), InstallOpts{
+		Out:   &out,
+		Err:   &errOut,
+		IsTTY: func() bool { return true },
+	})
+	if !failed {
+		t.Fatalf("InstallTLSStep meldete failed=false trotz kaputtem Cert; Output:\n%s", out.String())
+	}
+	if !strings.Contains(errOut.String(), "INSTALL-FEHLER tls") {
+		t.Errorf("INSTALL-FEHLER tls fehlt:\n%s", errOut.String())
+	}
+}
+
+// TestInstallTLSStepFrage: kein tls-Feld + TTY -> J erzeugt die
+// Materialien und schreibt das Feld; N laesst alles.
+func TestInstallTLSStepFrage(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		answer  string
+		wantTLS bool
+	}{
+		{"J aktiviert TLS", "J\n", true},
+		{"N laesst es", "N\n", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			home := t.TempDir()
+			cfgPath := filepath.Join(home, "config.json")
+			cfg := config.Defaults()
+			cfg.Home = home
+			var out, errOut bytes.Buffer
+			failed := InstallTLSStep(cfg, cfgPath, InstallOpts{
+				In:    strings.NewReader(c.answer),
+				Out:   &out,
+				Err:   &errOut,
+				IsTTY: func() bool { return true },
+			})
+			if failed {
+				t.Fatalf("failed; Output:\n%s\nFehler:\n%s", out.String(), errOut.String())
+			}
+			loaded, err := config.Load(cfgPath)
+			if err != nil {
+				// N-Zweig: der Schritt schreibt kein Config-Skelett (das
+				// gehoert dem Install-Aufrufer) — fehlende Datei ist OK.
+				// (os.IsNotExist reicht nicht: config.Load packt den Fehler
+				// ein; massgeblich ist der Datei-Stat.)
+				if _, statErr := os.Stat(cfgPath); c.wantTLS || !os.IsNotExist(statErr) {
+					t.Fatalf("config.Load: %v", err)
+				}
+				return
+			}
+			if c.wantTLS && loaded.TLS == nil {
+				t.Fatalf("tls-Feld fehlt nach J; Output:\n%s", out.String())
+			}
+			if !c.wantTLS && loaded.TLS != nil {
+				t.Errorf("tls-Feld gesetzt trotz N; Output:\n%s", out.String())
+			}
+			if c.wantTLS {
+				if _, err := os.Stat(loaded.TLS.Cert); err != nil {
+					t.Errorf("cert fehlt: %v", err)
+				}
+				if _, err := tlscerts.ParseServerCert(loaded.TLS.Cert); err != nil {
+					t.Errorf("cert nicht parsebar: %v", err)
+				}
+			}
+		})
+	}
+}

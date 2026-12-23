@@ -130,3 +130,44 @@ func CheckTLS(cfg *config.Config) Check {
 	return Check{Name: "tls", Status: "ok",
 		Detail: fmt.Sprintf("aktiv (Cert gueltig bis %s)", cert.NotAfter.Format("2006-01-02"))}
 }
+
+// InstallTLSStep ist der TLS-Schritt der Installation — plattformneutral
+// (Linux wie Windows), deshalb hier in der ungetaggten Datei und nicht in
+// den platformeigenen Install-Zweigen verdoppelt:
+//
+//   - tls-Feld vorhanden  -> TLS AN: CheckTLS prueft Cert/Key laut
+//     (kaputt oder abgelaufen = INSTALL-FEHLER); sonst meldet der
+//     Schritt "TLS: an". Die Frage wird NICHT nochmal gestellt —
+//     eine bestehende Config wird nichtueberfragt wie immer.
+//   - tls-Feld fehlt      -> die Frage (AskTLS): J -> tls-init +
+//     tls-Feld in der Config; N/Default (auch bei --yes ohne TTY)
+//     -> nichts, HTTP wie bisher.
+//
+// Rueckgabe: failed (bool) fuer den Aufrufer.
+func InstallTLSStep(cfg *config.Config, cfgPath string, opts InstallOpts) bool {
+	out, errW := opts.out(), opts.err()
+	if cfg.TLS != nil {
+		if c := CheckTLS(cfg); c.Status != "ok" {
+			fmt.Fprintf(errW, "INSTALL-FEHLER tls: %s (Behebung: %s)\n", c.Detail, c.FixCmd)
+			return true
+		}
+		fmt.Fprintf(out, "install: TLS: an (cert: %s, key: %s)\n", cfg.TLS.Cert, cfg.TLS.Key)
+		return false
+	}
+	if AskTLS(opts.in(), out, opts.Yes, opts.IsTTY) {
+		tlsDir := TLSDir(cfg.Home)
+		if err := os.MkdirAll(tlsDir, 0o700); err != nil {
+			fmt.Fprintf(errW, "INSTALL-FEHLER TLS-Verzeichnis %s: %v\n", tlsDir, err)
+			return true
+		}
+		res, err := InitTLS(cfg, cfgPath, out)
+		if err != nil {
+			fmt.Fprintf(errW, "INSTALL-FEHLER TLS-Initialisierung: %v\n", err)
+			return true
+		}
+		fmt.Fprintf(out, "install: TLS aktiviert (cert: %s, key: %s, CA: %s, gueltig bis %s)\n",
+			res.CertPath, res.KeyPath, res.CAPath, res.NotAfter.Format("2006-01-02"))
+		fmt.Fprintf(out, "WICHTIG: Die Config hat jetzt ein tls-Feld — der Daemon laeuft ab dem naechsten Start per HTTPS. Client: curl --cacert %s https://<maschine>:<port>/health\n", res.CAPath)
+	}
+	return false
+}

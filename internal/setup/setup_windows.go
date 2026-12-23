@@ -65,7 +65,7 @@ func RunChecks(cfg *config.Config, selfExe string) []Check {
 	checks = append(checks, checkFirewall())
 	checks = append(checks, CheckDirs(cfg.Home)...)
 	checks = append(checks, CheckRoots(cfg.AllowedRoots)...)
-	checks = append(checks, checkTLSWindows(cfg))
+	checks = append(checks, CheckTLS(cfg))
 	return checks
 }
 
@@ -103,18 +103,6 @@ func checkFirewall() Check {
 	return Check{Name: "firewall", Status: "ok", Detail: "Firewall-Regel " + TaskName + " vorhanden"}
 }
 
-// checkTLSWindows: TLS ist ein optionales Linux-Addon — traegt die
-// Config auf Windows ein tls-Feld, ist das ein Fehler, kein stilles
-// Ignorieren (keine versteckte Kette in irgendeine Richtung).
-func checkTLSWindows(cfg *config.Config) Check {
-	if cfg.TLS != nil {
-		return Check{Name: "tls", Status: "fehlt",
-			Detail: "tls-Feld in der Config — TLS ist auf Windows nicht vorgesehen: tls-Feld entfernen und neu starten",
-			FixCmd: "Editor: " + "config.json" + " — tls-Feld loeschen"}
-	}
-	return Check{Name: "tls", Status: "ok", Detail: "HTTP (auf Windows die einzige Variante)"}
-}
-
 // Install richtet auf Windows ein: Verzeichnisse, Config-Skelett,
 // Binary in <home>\.agenten-diener\agenten-diener.exe und die
 // Zeitplan-Aufgabe (ONLOGON + RestartOnFailure). Die Aufgabe laeuft
@@ -146,12 +134,12 @@ func Install(cfg *config.Config, selfExe, cfgPath string, opts InstallOpts) int 
 		fmt.Fprintf(out, "install: Config existiert bereits — NICHT veraendert: %s\n", cfgPath)
 	}
 
-	// 2b) TLS: auf Windows nicht vorgesehen — tls-Feld ist ein Fehler.
-	if cfg.TLS != nil {
-		fmt.Fprintf(errW, "INSTALL-FEHLER: die Config traegt ein tls-Feld — TLS ist auf Windows nicht vorgesehen. Feld entfernen und erneut installieren.\n")
+	// 2b) TLS (Parity seit 23.12., Nutzerentscheid 'keinen Mischbetrieb
+	// mehr'): derselbe gemeinsame Schritt wie auf Linux — Feld
+	// vorhanden = TLS an (laut geprueft), fehlt = Frage am TTY
+	// (setup.exe-Kind-Prozess ist kein TTY -> Default N, HTTP).
+	if InstallTLSStep(cfg, cfgPath, opts) {
 		failed = true
-	} else {
-		fmt.Fprintln(out, "install: TLS: aus (auf Windows die einzige Variante — HTTP)")
 	}
 
 	// 3) Binary nach <home>\.agenten-diener\agenten-diener.exe.

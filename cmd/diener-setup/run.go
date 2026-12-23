@@ -245,6 +245,27 @@ func install(home, local string, stdout, stderr io.Writer, execCmd func(string, 
 		}
 	}
 
+	// 5b) TLS-Variante (ldflags main.tlsVariant): der Installer
+	// aktiviert TLS ueber den Diener selbst — setup --tls-init schreibt
+	// CA + Server-Zert und das tls-Feld in die Config, BEVOR der Dienst
+	// in Schritt 8 zum ersten Start kommt. Die HTTP-Variante laeuft
+	// ohne das Flag hier durch: Default bleibt HTTP, kein Mischbetrieb
+	// in beide Richtungen.
+	caPath := ""
+	if tlsVariant != "" {
+		tlsArgs := tlsInitArgs(target)
+		tlsOut, err := execCmd(tlsArgs[0], tlsArgs[1:])
+		if err != nil {
+			fmt.Fprintf(stderr, "SETUP-FEHLER tls-init (TLS-Variante): %v\n%s\n", err, tlsOut)
+			return 1
+		}
+		if tlsOut != "" {
+			fmt.Fprint(stdout, tlsOut)
+		}
+		caPath = filepath.Join(home, ".agenten-diener", "tls", "ca.crt")
+		fmt.Fprintf(stdout, "setup: TLS-Variante aktiv — der Daemon laeuft ab dem Dienststart per HTTPS (CA: %s).\n", caPath)
+	}
+
 	// 6) Firewall idempotent: Delete (Fehler toleriert — Regel kann
 	// fehlen), dann Add (Fehler ist laut).
 	if _, err := execCmd(firewallDeleteArgs()[0], firewallDeleteArgs()[1:]); err != nil {
@@ -277,7 +298,11 @@ func install(home, local string, stdout, stderr io.Writer, execCmd func(string, 
 	if newToken {
 		fmt.Fprintf(stdout, "\nTOKEN (einmalig angezeigt, Agenten-Config als header_token): %s\n", token)
 	}
-	fmt.Fprintf(stdout, "Fleet-Config der Agenten (diener-cli.json):\n  \"hosts\": {\"<name-dieses-rechners>\": \"http://<diese-ip>:%d/\"}\n", defaultPort)
+	if caPath != "" {
+		fmt.Fprintf(stdout, "Fleet-Config der Agenten (diener-cli.json):\n  \"hosts\": {\"<name-dieses-rechners>\": \"https://<diese-ip>:%d/\"}\n  + \"ca_cert\": \"%s\"   (TLS-Variante: eigene CA pinnen)\n", defaultPort, caPath)
+	} else {
+		fmt.Fprintf(stdout, "Fleet-Config der Agenten (diener-cli.json):\n  \"hosts\": {\"<name-dieses-rechners>\": \"http://<diese-ip>:%d/\"}\n", defaultPort)
+	}
 	fmt.Fprintln(stdout, "SmartScreen: aus dem LAN-Ordner direkt startbar; aus dem Download verwarnt Windows bei unsignierten exe beider Formate (exe und msi gleich).")
 	return 0
 }

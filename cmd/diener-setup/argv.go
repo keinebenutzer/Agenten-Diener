@@ -14,6 +14,12 @@ func setupInstallArgs(exePath string) []string {
 	return []string{exePath, "setup", "--install"}
 }
 
+// tlsInitArgs: TLS-Variante — der Installer delegiert die TLS-Aktivierung
+// an den Diener selbst (setup --tls-init), kein zweiter Zertifikatspfad.
+func tlsInitArgs(exePath string) []string {
+	return []string{exePath, "setup", "--tls-init"}
+}
+
 func schtasksRunArgs() []string {
 	return []string{"schtasks", "/Run", "/TN", taskName}
 }

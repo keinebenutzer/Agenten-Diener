@@ -125,7 +125,7 @@ WantedBy=default.target
 
 func Install(cfg *config.Config, selfExe, cfgPath string, opts InstallOpts) int {
 	base := filepath.Join(cfg.Home, ".agenten-diener")
-	in, out, errW := opts.in(), opts.out(), opts.err()
+	out, errW := opts.out(), opts.err()
 	failed := false
 
 	// 1) Verzeichnisse.
@@ -149,25 +149,12 @@ func Install(cfg *config.Config, selfExe, cfgPath string, opts InstallOpts) int 
 		fmt.Fprintf(out, "install: Config existiert bereits — NICHT veraendert: %s\n", cfgPath)
 	}
 
-	// 2b) TLS (Addon, Task C): die Frage. J -> tls-init + tls-Feld in
-	// der Config; N (Default) -> nichts. Keine versteckte Kette: jeder
-	// Zweig sagt, was decided wurde.
-	if AskTLS(in, out, opts.Yes, opts.IsTTY) {
-		tlsDir := TLSDir(cfg.Home)
-		if err := os.MkdirAll(tlsDir, 0o700); err != nil {
-			fmt.Fprintf(errW, "INSTALL-FEHLER TLS-Verzeichnis %s: %v\n", tlsDir, err)
-			failed = true
-		} else {
-			res, err := InitTLS(cfg, cfgPath, out)
-			if err != nil {
-				fmt.Fprintf(errW, "INSTALL-FEHLER TLS-Initialisierung: %v\n", err)
-				failed = true
-			} else {
-				fmt.Fprintf(out, "install: TLS aktiviert (cert: %s, key: %s, CA: %s, gueltig bis %s)\n",
-					res.CertPath, res.KeyPath, res.CAPath, res.NotAfter.Format("2006-01-02"))
-				fmt.Fprintf(out, "WICHTIG: Die Config hat jetzt ein tls-Feld — der Daemon laeuft ab dem naechsten Start per HTTPS. Client: curl --cacert %s https://<maschine>:<port>/health\n", res.CAPath)
-			}
-		}
+	// 2b) TLS (Addon, Task C; Windows-Parity seit 23.12.): der gemeinsame
+	// Schritt — Feld vorhanden = TLS an (laut geprueft), fehlt = Frage.
+	// J -> tls-init + tls-Feld in der Config; N (Default) -> nichts.
+	// Keine versteckte Kette: jeder Zweig sagt, was decided wurde.
+	if InstallTLSStep(cfg, cfgPath, opts) {
+		failed = true
 	}
 
 	// 3) Binary nach ~/.local/bin, wenn es dort noch nicht liegt.
