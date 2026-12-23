@@ -71,6 +71,62 @@ Konfiguration: `~/.agenten-diener/config.json` (Port Default 8471,
 `max_concurrency` Default 1, Backend `auto`, Timeout-Deckel
 `job_default_timeout_sec` 3600, Pfad-Whitelist `allowed_roots`).
 
+## Optionale Transportverschlüsselung (TLS, Linux)
+
+Default ist nacktes HTTP — im eigenen LAN schützt das Agent-Token. TLS ist ein
+optionales Addon pro Maschine, ohne Fallback in irgendeine Richtung: ohne
+`tls`-Feld in der Config lauscht der Daemon HTTP, mit dem Feld HTTPS — dabei
+sind `cert` UND `key` Pflicht (eine halbe Angabe ist ein lauter
+Startabbruch, kein HTTP-Notbetrieb).
+
+Aktivieren auf der Maschine:
+
+```bash
+./agenten-diener setup --tls-init
+# erzeugt ~/.agenten-diener/tls/:
+#   ca.crt / ca.key     eigene CA (ECDSA P-256, 10 Jahre; ca.key Modus 0600)
+#   server.crt / .key   Server-Zertifikat (ECDSA P-256, 825 Tage), SAN:
+#                       Hostname, localhost und alle Nicht-Loopback-IPs
+# schreibt das tls-Feld {cert, key} in config.json; idempotent — die CA wird
+# wiederverwendet, nur das Server-Zertifikat erneuert (auch vor Ablauf
+# erneut ausführen)
+systemctl --user restart agenten-diener.service
+curl --cacert ~/.agenten-diener/tls/ca.crt https://127.0.0.1:8471/health
+# /health meldet dann "tls": true
+```
+
+Ein interaktives `setup --install` fragt `TLS aktivieren? (J/N) [N]`;
+nicht-interaktiv bleibt es immer bei N. `setup --check` meldet den Zustand:
+`deaktiviert (HTTP)`, `aktiv (Cert gültig bis …)` oder `fehlt` — mit
+Behebungsbefehl `setup --tls-init`.
+
+Client-Seite: Das Zertifikat stammt von einer eigenen CA, der kein
+System-Speicher traut — jeder Client pinnt die CA-Datei (`ca.crt`, öffentlich)
+der Zielmaschine:
+
+```bash
+curl --cacert ~/.agenten-diener/tls/ca.crt https://rechner-a:8471/health
+```
+
+In der Fleet-Config der Agenten-CLI heißt das Feld `ca_cert`:
+
+```json
+{"hosts": {"rechner-a": "https://rechner-a:8471"},
+ "agent": "hermes",
+ "token_dir": "~/.agenten-diener-token",
+ "ca_cert": "/home/user/.agenten-diener-ca/rechner-a.crt"}
+```
+
+Ohne `ca_cert` nutzt die CLI die System-Roots — ein https-Diener mit eigener
+CA scheitert dann laut am Transport, nie still unsicher; eine fehlende oder
+unlesbare CA-Datei ist ebenso ein lauter Fehler. Mehrere TLS-Maschinen: ihre
+`ca.crt`-Dateien lassen sich zu einer PEM-Datei zusammenfügen (mehrere
+Zertifikate pro Datei sind erlaubt). Die privaten Schlüssel (`ca.key`,
+`server.key`) verlassen die Zielmaschine nie.
+
+Auf Windows ist TLS nicht vorgesehen: ein `tls`-Feld in der Config ist dort
+ein Setup-Fehler (lauter Abbruch), der Windows-Dienst dient HTTP.
+
 ## Benutzung
 
 Agent anlegen (Token wird genau einmal angezeigt, gespeichert nur der
@@ -209,7 +265,9 @@ diener-cli ... fleet                      # Health aller Hosts
 
 Exit-Codes: 0 done, 1 Job endete nicht erfolgreich, 2 Infrastruktur-/
 Benutzungsfehler (laut, mit Host/Kontext). Fleet-Config: `{"hosts":
-{"name":"http://host:8471"}, "token_dir": "~/.agenten-diener-token"}`.
+{"name":"http://host:8471"}, "token_dir": "~/.agenten-diener-token"}` —
+für https-Diener zusätzlich `"ca_cert": "<Pfad zur CA-Datei>"`
+(abschnitt „Optionale Transportverschlüsselung").
 
 `diener-mcp` ist ein duenner MCP-Server (stdio, JSON-RPC 2.0) darueber:
 dieselben sieben Werkzeuge (`submit`, `wait`, `status`, `cancel`, `jobs`,
