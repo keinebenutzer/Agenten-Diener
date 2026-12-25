@@ -1,5 +1,7 @@
 # Agenten-Diener
 
+English: [README.en.md](README.en.md)
+
 Ein kleiner Daemon (Go, statisches Einzel-Binary), der auf jedem Rechner eines
 Heim-/Labor-Netzes läuft und KI-Agenten (oder Menschen) **Aufträge asynchron
 ausführen** lässt: einreichen, warten, sauberes Ergebnis bekommen — und vor
