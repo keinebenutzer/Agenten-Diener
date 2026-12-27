@@ -129,8 +129,12 @@ func TestExecHandleTimeoutDetail(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Handle: %v", err)
 	}
-	if res.Status != "failed" {
-		t.Fatalf("Timeout muss failed sein: %q", res.Status)
+	// Vertragsfix 27.12. (Fehlerprotokoll 26.12.): ein Payload-Timeout
+	// meldet Status "timeout", NICHT "failed" — der Worker fuehrt ihn als
+	// terminalen Zustand timeout, das Ergebnis bleibt unterscheidbar von
+	// einem echten Programm-Exit.
+	if res.Status != "timeout" {
+		t.Fatalf("Timeout muss timeout sein: %q", res.Status)
 	}
 	if !strings.Contains(strings.ToLower(res.Detail), "timeout") {
 		t.Fatalf("Detail nennt Timeout nicht: %q", res.Detail)
@@ -185,7 +189,9 @@ func TestExecDefaultTimeout(t *testing.T) {
 	}
 
 	// 4. Default + Exit 137: die Timeout-Details nennen den effektiven
-	// Timeout und markieren ihn als Default.
+	// Timeout und markieren ihn als Default. Status ist "timeout"
+	// (Vertragsfix 27.12.) — der Default-Timeout ist ebenso ein
+	// Payload-Timeout wie ein gesetzter.
 	fb4 := &fakeBackend{exitCode: 137}
 	run4 := execRunCtx(t, fb4)
 	run4.DefaultTimeoutSec = 90
@@ -193,8 +199,8 @@ func TestExecDefaultTimeout(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Handle: %v", err)
 	}
-	if res4.Status != "failed" {
-		t.Errorf("Status = %q, wollen failed", res4.Status)
+	if res4.Status != "timeout" {
+		t.Errorf("Status = %q, wollen timeout", res4.Status)
 	}
 	if !strings.Contains(res4.Detail, "Timeout nach 90s") {
 		t.Errorf("Detail = %q, soll 'Timeout nach 90s' enthalten", res4.Detail)

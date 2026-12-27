@@ -35,10 +35,13 @@ import (
 const maxBodyBytes = 1 << 20
 
 // terminalStates sind die Zustaende, in denen ein Job abgeschlossen ist
-// und sein Outbox-Ergebnis haben sollte.
+// und sein Outbox-Ergebnis haben sollte. "timeout" seit Vertragsfix
+// 27.12. (Fehlerprotokoll 26.12.) — Payload-Timeout ist ein eigener
+// terminaler Zustand, nicht mehr als failed getarnt.
 var terminalStates = map[string]bool{
 	"done":           true,
 	"failed":         true,
+	"timeout":        true,
 	"cancelled":      true,
 	"interrupted":    true,
 	"cleanup_failed": true,

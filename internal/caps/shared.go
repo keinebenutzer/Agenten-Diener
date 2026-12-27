@@ -137,7 +137,14 @@ func runAndClean(p payload, dir string, argv []string, run registry.RunCtx) (*re
 		res.Detail = "Exit-Code 0"
 	case code == 137 && timeoutSec > 0:
 		// Das Backend meldet Timeout-Kills als 137 (128+SIGKILL).
-		res.Status = "failed"
+		// Vertragsfix 27.12. (Fehlerprotokoll 26.12.): Status ist
+		// "timeout", nicht "failed" — der Worker fuehrt es als eigenen
+		// terminalen Zustand, Outbox und Journal bleiben unterscheidbar
+		// von einem echten Programm-Exit (README: done/failed/timeout/
+		// cancelled/interrupted). Cancel hat im Worker Vorrang vor
+		// dieser Deutung (live.cancelled), ein Cancel-Kill endet also
+		// cancelled, nicht timeout.
+		res.Status = "timeout"
 		res.Detail = fmt.Sprintf("Timeout nach %ds: Prozess per SIGKILL beendet (Exit 137)", timeoutSec)
 	default:
 		res.Status = "failed"

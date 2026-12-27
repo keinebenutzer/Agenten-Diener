@@ -540,7 +540,10 @@ func TestResultMapping(t *testing.T) {
 	}{
 		{"done", &registry.Result{ExitCode: 0, Status: "done", Detail: "alles gut"}, nil, "done", "", 0, "alles gut", "cleanup:", ""},
 		{"failed_per_exitcode", &registry.Result{ExitCode: 3, Detail: "Exit-Code 3"}, nil, "failed", "", 3, "Exit-Code 3", "", ""},
-		{"timeout", &registry.Result{ExitCode: 137, Status: "timeout", Detail: "Timeout nach 5s", Cleanup: supervisor.Unverified}, nil, "failed", "timeout", 137, "cleanup: unverified", "", "unverified"},
+		// Vertragsfix 27.12.: timeout ist ein eigener terminaler
+		// Store-Zustand (README verspricht done/failed/timeout/
+		// cancelled/interrupted) — nicht mehr als failed getarnt.
+		{"timeout", &registry.Result{ExitCode: 137, Status: "timeout", Detail: "Timeout nach 5s", Cleanup: supervisor.Unverified}, nil, "timeout", "timeout", 137, "cleanup: unverified", "", "unverified"},
 		{"cleanup_failed_sichtbar", &registry.Result{ExitCode: 0, Status: "done", Detail: "gut", Cleanup: supervisor.Failed}, nil, "done", "", 0, "cleanup: failed", "", "failed"},
 		{"cleanup_verified", &registry.Result{ExitCode: 0, Status: "done", Detail: "gut", Cleanup: supervisor.Verified}, nil, "done", "", 0, "", "cleanup:", "verified"},
 		{"cancelled", &registry.Result{ExitCode: 0, Status: "cancelled", Detail: "abgebrochen"}, nil, "cancelled", "", 0, "abgebrochen", "", ""},

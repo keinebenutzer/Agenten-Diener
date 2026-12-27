@@ -37,15 +37,17 @@ const tickInterval = time.Second
 
 // resultStatusZustand bildet die von einer Faehigkeit reporteten Status
 // (registry.Result.Status: done|failed|timeout|cancelled) auf den
-// State-Enum des Stores ab (queued|running|done|failed|cancelled|
-// interrupted|cleanup_failed). "timeout" gibt es im State-Enum nicht und
-// wird als failed gefuehrt; im Ergebnis (Outbox/Journal) bleibt er
-// sichtbar — nie verschlucken.
+// State-Enum des Stores ab (queued|running|done|failed|timeout|
+// cancelled|interrupted|cleanup_failed). Vertragsfix 27.12.
+// (Fehlerprotokoll 26.12.): "timeout" war frueher als failed gefuehrt —
+// das widerlegte das README (Zustandsliste) und machte die Poll-Logik
+// blind gegen Payload-Timeouts. "timeout" ist jetzt ein eigener
+// terminaler Zustand; der CLI-Exit-Code bleibt 1 (wie bisher).
 var resultStatusZustand = map[string]string{
 	"done":      "done",
 	"failed":    "failed",
 	"cancelled": "cancelled",
-	"timeout":   "failed",
+	"timeout":   "timeout",
 }
 
 // ResultView ist die Ergebnis-Ansicht der Outbox-Datei outbox/<job_id>.json.

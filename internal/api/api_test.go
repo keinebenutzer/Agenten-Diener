@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -673,5 +674,51 @@ func TestCancelCallsWorker(t *testing.T) {
 	rr = doReq(t, env, http.MethodPost, "/api/v1/jobs/01TERMINAL00000000000000/cancel", "token-1", nil)
 	if rr.Code != http.StatusNotFound {
 		t.Errorf("terminaler Job: Status %d, gewollt 404 — %s", rr.Code, rr.Body.String())
+	}
+}
+
+// TestGetJobTimeoutIstTerminalUndTraegtResult: Vertragsfix 27.12.
+// (Fehlerprotokoll 26.12., Job 01MASFFZQ...): Payload-Timeout endet als
+// eigener terminaler Zustand "timeout" — GET /jobs/{id} bettet wie bei
+// allen terminalen Zustaenden das Outbox-Ergebnis ein, und der
+// Cancel-Schutz greift (terminaler Job -> 404, laut).
+func TestGetJobTimeoutIstTerminalUndTraegtResult(t *testing.T) {
+	env := newTestEnv(t)
+	seed := &store.JobRecord{
+		JobID:       "01TIMEOUTJOB000000000000",
+		AgentID:     "agent-1",
+		RequestID:   "rq-to",
+		Capability:  "testcap",
+		PayloadJSON: `{}`,
+		State:       "timeout",
+		CreatedAt:   time.Now().Format(time.RFC3339),
+	}
+	if _, _, _, err := env.st.CreateJobIdempotent(seed, `{}`); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	// Outbox-Datei wie vom Worker geschrieben.
+	out := filepath.Join(env.w.OutboxDir(), seed.JobID+".json")
+	content := `{"status":"timeout","exit_code":137,"detail":"Timeout nach 3s: Prozess per SIGKILL beendet (Exit 137)","cleanup":"verified","log_path":"/tmp/x.log","finished_at":"2026-12-27T05:00:00+01:00","stdout_tail":"","stdout_truncated":false}`
+	if err := os.WriteFile(out, []byte(content), 0o600); err != nil {
+		t.Fatalf("outbox schreiben: %v", err)
+	}
+	rr := doReq(t, env, http.MethodGet, "/api/v1/jobs/"+seed.JobID, "token-1", nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("GET /jobs/{id}: Status %d", rr.Code)
+	}
+	body := rr.Body.String()
+	if !strings.Contains(body, `"state":"timeout"`) {
+		t.Errorf("state timeout nicht sichtbar: %s", body)
+	}
+	if !strings.Contains(body, `"result"`) {
+		t.Errorf("terminalem timeout-Job fehlt das eingebettete result: %s", body)
+	}
+	if !strings.Contains(body, "Timeout nach 3s") {
+		t.Errorf("result-Detail fehlt: %s", body)
+	}
+	// Terminal heisst auch: Cancel ist 404, laut.
+	rr = doReq(t, env, http.MethodPost, "/api/v1/jobs/"+seed.JobID+"/cancel", "token-1", nil)
+	if rr.Code != http.StatusNotFound {
+		t.Errorf("timeout-Job cancel: Status %d, gewollt 404 — %s", rr.Code, rr.Body.String())
 	}
 }
