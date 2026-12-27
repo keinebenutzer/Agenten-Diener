@@ -41,7 +41,7 @@ import (
 
 // Version ist die Daemon-Version; sie erscheint im Startbanner und in
 // /health.
-const Version = "0.1.0-dev"
+const Version = "0.0.5"
 
 func main() {
 	// Selbst-Shim fuer das cgroup2-Backend (Task 7): MUSS vor jeder
