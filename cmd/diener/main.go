@@ -41,7 +41,7 @@ import (
 
 // Version ist die Daemon-Version; sie erscheint im Startbanner und in
 // /health.
-const Version = "0.0.5"
+const Version = "0.0.6"
 
 func main() {
 	// Selbst-Shim fuer das cgroup2-Backend (Task 7): MUSS vor jeder
@@ -149,6 +149,7 @@ func runDaemon(cfg *config.Config) int {
 		caps.RunScript(),
 		caps.FileStat(),
 		caps.FileFetch(),
+		caps.FileWrite(),
 		caps.GPUStatus(),
 		caps.JournalQuery(),
 		caps.SelfRestart(),
