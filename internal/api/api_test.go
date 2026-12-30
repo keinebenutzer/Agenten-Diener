@@ -160,7 +160,7 @@ func newTestEnv(t *testing.T) *testEnv {
 
 	sup := &fakeBackend{released: make(chan struct{})}
 	j := journal.New(filepath.Join(base, "journal.jsonl"))
-	w := worker.New(st, reg, sup, j, registry.RunCtx{Home: base, LogDir: filepath.Join(base, "logs")}, 1)
+	w := worker.New(st, reg, sup, j, registry.RunCtx{Home: base, AllowedRoots: []string{base}, LogDir: filepath.Join(base, "logs")}, 1)
 	a := New(st, reg, w, j, "test-version", "fake", "fake backend fur api-tests")
 
 	return &testEnv{st: st, reg: reg, w: w, a: a, sup: sup, j: j, base: base, handler: a.Handler()}

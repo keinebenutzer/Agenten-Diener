@@ -666,6 +666,13 @@ func (w *Worker) cancelNotRunning(jobID string) (supervisor.CleanupStatus, error
 // Jobs in GET /jobs/{id} ein.
 func (w *Worker) OutboxDir() string { return w.outbox }
 
+// RunCtxView gibt Home und AllowedRoots des Workers frei — fuer Routen
+// ausserhalb des Worker-Pfads (bislang die Dateilane in der API), die
+// Pfade mit demselben Vertrag wie die Datei-Caps validieren muessen.
+func (w *Worker) RunCtxView() (home string, roots []string) {
+	return w.run.Home, w.run.AllowedRoots
+}
+
 // SetShutdown verdrahtet den Exit-Hook des self_restart (Task 18). main
 // setzt hier den echten Exit hinein (os.Exit(0) — der Supervisor, also
 // systemd mit Restart=always, holt den Daemon zurueck); Tests setzen

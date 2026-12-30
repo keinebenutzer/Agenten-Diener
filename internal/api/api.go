@@ -61,6 +61,9 @@ type API struct {
 	backendReason string
 	started       time.Time
 	handler       http.Handler
+	// maxFile ist der Byte-Deckel der Dateilane (GET/POST
+	// /api/v1/file); Default maxFileBytes, Tests verkleinern es.
+	maxFile int64
 	// tls true, wenn der Daemon per ListenAndServeTLS lauscht —
 	// /health meldet es clients nicht sichtbar ohne Token.
 	tls bool
@@ -87,6 +90,7 @@ func New(st *store.Store, reg *registry.Registry, w *worker.Worker, j *journal.J
 		backend:       backend,
 		backendReason: backendReason,
 		started:       time.Now(),
+		maxFile:       maxFileBytes,
 	}
 
 	inner := http.NewServeMux()
@@ -99,6 +103,8 @@ func New(st *store.Store, reg *registry.Registry, w *worker.Worker, j *journal.J
 	inner.HandleFunc("POST /api/v1/queue/pause", a.handleQueuePause)
 	inner.HandleFunc("POST /api/v1/queue/resume", a.handleQueueResume)
 	inner.HandleFunc("GET /api/v1/journal", a.handleJournal)
+	inner.HandleFunc("GET /api/v1/file", a.handleFileGet)
+	inner.HandleFunc("POST /api/v1/file", a.handleFilePost)
 
 	outer := http.NewServeMux()
 	outer.HandleFunc("GET /health", a.handleHealth)

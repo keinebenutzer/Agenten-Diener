@@ -42,6 +42,14 @@ Unterbefehle (gemeinsam: --config P, --agent A):
   jobs   --host H [--status s] [--project P] [--limit n] [--after-seq n]
   caps   --host H        — GET /api/v1/capabilities
   fleet                   — GET /health je Host, eine Zeile pro Host
+  get    --host H --path P [--out F ('-' = stdout)]
+         — Datei holen (GET /api/v1/file, Deckel 64 MiB); sha256-
+         Verifikation gegen den X-Sha256-Header des Dieners; bei
+         Abweichung Exit 1 und die Temp-Datei wird verworfen.
+  put    --host H --path P --in F [--mkdir]
+         — Datei schreiben (POST /api/v1/file, atomar Temp+Rename);
+         sha256 geht als Erwartung mit, der Diener prueft VOR dem
+         Schreiben (Abweichung = 409).
 
 Exit-Codes: done→0; failed/timeout/cancelled/interrupted→1;
 Transport/Config/Usage→2. fleet bleibt bei 0, tote Hosts stehen als
@@ -128,8 +136,12 @@ func Run(args []string, stdout, stderr io.Writer, home string, sleep sleepFunc) 
 		return runSimple(cfg, agent, "caps", "GET", "/api/v1/capabilities", cmdArgs, stdout, stderr, false, "")
 	case "fleet":
 		return runFleet(cfg, stdout, stderr)
+	case "get":
+		return runFileGet(cfg, agent, cmdArgs, stdout, stderr)
+	case "put":
+		return runFilePut(cfg, agent, cmdArgs, stdout, stderr)
 	default:
-		fmt.Fprintf(stderr, "lauter Fehler: unbekannter Unterbefehl %q — bekannt: submit, wait, status, cancel, jobs, caps, fleet\n%s", cmd, usage)
+		fmt.Fprintf(stderr, "lauter Fehler: unbekannter Unterbefehl %q — bekannt: submit, wait, status, cancel, jobs, caps, fleet, get, put\n%s", cmd, usage)
 		return exitInfra
 	}
 }
