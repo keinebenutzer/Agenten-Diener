@@ -722,3 +722,76 @@ func TestGetJobTimeoutIstTerminalUndTraegtResult(t *testing.T) {
 		t.Errorf("timeout-Job cancel: Status %d, gewollt 404 — %s", rr.Code, rr.Body.String())
 	}
 }
+
+// TestGetJobWartetAufSpaetOutboxDatei: Fehlerprotokoll 30.12. (rechner-a,
+// Job 01JOBID-PLATZHALTER): state=done, aber result_error "terminalem Job fehlt
+// die Outbox-Datei". Ursache: beenden nagelt den Endzustand per CAS
+// fest, BEVOR protokolliere Journal + Outbox schreibt — ein --wait-Poll
+// des Clients kann genau in dieses Fenster fallen. Der Endzustand ist
+// schon wahr, das Ergebnis noch nicht sichtbar. Fix: handleGetJob gibt
+// einer frischen Outbox-Datei eine kurze Gnadenfrist (outboxGrace) und
+// meldet result_error erst, wenn sie wirklich nicht erscheint.
+func TestGetJobWartetAufSpaetOutboxDatei(t *testing.T) {
+	env := newTestEnv(t)
+	seed := &store.JobRecord{
+		JobID:       "01RACEOUTBOX000000000001",
+		AgentID:     "agent-1",
+		RequestID:   "rq-race",
+		Capability:  "testcap",
+		PayloadJSON: `{}`,
+		State:       "done",
+		CreatedAt:   time.Now().Format(time.RFC3339),
+	}
+	if _, _, _, err := env.st.CreateJobIdempotent(seed, `{}`); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	out := filepath.Join(env.w.OutboxDir(), seed.JobID+".json")
+	content := []byte(`{"status":"done","exit_code":0,"detail":"ok","cleanup":"verified","log_path":"/tmp/x.log","finished_at":"2026-12-30T14:12:48+01:00","stdout_tail":"JOURNAL_OK\n","stdout_truncated":false}`)
+	// Der Worker schreibt die Datei erst ~150ms spaeter (CAS-laeuft vor).
+	go func() {
+		time.Sleep(150 * time.Millisecond)
+		if err := os.WriteFile(out, content, 0o600); err != nil {
+			t.Errorf("Outbox-Nachzieher: %v", err)
+		}
+	}()
+	rr := doReq(t, env, http.MethodGet, "/api/v1/jobs/"+seed.JobID, "token-1", nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("GET /jobs/{id}: Status %d", rr.Code)
+	}
+	body := rr.Body.String()
+	if !strings.Contains(body, `"result"`) {
+		t.Errorf("race-Fenster: result fehlt trotz nachgezogener Outbox-Datei: %s", body)
+	}
+	if strings.Contains(body, "result_error") {
+		t.Errorf("race-Fenster: result_error trotz vorhandener Datei: %s", body)
+	}
+}
+
+// TestGetJobOutboxWirklichFehlt: Gegenprobe — kein Worker schreibt je
+// etwas; nach der Gnadenfrist muss der laute result_error kommen.
+func TestGetJobOutboxWirklichFehlt(t *testing.T) {
+	env := newTestEnv(t)
+	seed := &store.JobRecord{
+		JobID:       "01RACEOUTBOX000000000002",
+		AgentID:     "agent-1",
+		RequestID:   "rq-race2",
+		Capability:  "testcap",
+		PayloadJSON: `{}`,
+		State:       "done",
+		CreatedAt:   time.Now().Format(time.RFC3339),
+	}
+	if _, _, _, err := env.st.CreateJobIdempotent(seed, `{}`); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	rr := doReq(t, env, http.MethodGet, "/api/v1/jobs/"+seed.JobID, "token-1", nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("GET /jobs/{id}: Status %d", rr.Code)
+	}
+	body := rr.Body.String()
+	if !strings.Contains(body, "result_error") {
+		t.Errorf("Gegenprobe: result_error fehlt: %s", body)
+	}
+	if strings.Contains(body, `"result"`) {
+		t.Errorf("Gegenprobe: result da, obwohl keine Datei geschrieben wurde: %s", body)
+	}
+}

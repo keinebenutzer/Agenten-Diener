@@ -393,9 +393,42 @@ func (a *API) handleListJobs(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
+// outboxGrace ist die Gnadenfrist, die handleGetJob einer terminalen
+// Outbox-Datei gibt, bevor sie "fehlt" meldet. Hintergrund (Fehlerprotokoll
+// 30.12., rechner-a): beenden nagelt den Endzustand per CAS fest, BEVOR
+// protokolliere Journal + Outbox schreibt — ein --wait-Poll kann genau in
+// dieses Fenster fallen und sah state=done mit result_error. Der Endzustand
+// ist schon wahr, das Ergebnis nur noch nicht sichtbar; deshalb kurz
+// nachwarten, dann erst der laute Fehler.
+var outboxGrace = 3 * time.Second
+
+const outboxPoll = 25 * time.Millisecond
+
+// readOutbox liest die Outbox-Datei eines terminalen Jobs; ist sie noch
+// nicht da, gibt es bis outboxGrace eine kurze Gnadenfrist (Race-Fenster
+// CAS -> WriteResult im Worker).
+func (a *API) readOutbox(path string) ([]byte, error) {
+	data, err := os.ReadFile(path)
+	if err == nil {
+		return data, nil
+	}
+	deadline := time.Now().Add(outboxGrace)
+	for {
+		time.Sleep(outboxPoll)
+		data2, err2 := os.ReadFile(path)
+		if err2 == nil {
+			return data2, nil
+		}
+		if time.Now().After(deadline) {
+			return nil, err
+		}
+	}
+}
+
 // handleGetJob liefert den Job; terminale Jobs bekommen den Inhalt ihrer
 // Outbox-Datei als "result" eingebettet. Ein terminalem Job fehlt die
-// Datei nicht still — sie erscheint dann als lautes "result_error".
+// Datei nicht still — sie erscheint dann als lautes "result_error"
+// (nach auslaufender Gnadenfrist, siehe outboxGrace).
 func (a *API) handleGetJob(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	rec, err := a.st.Get(id)
@@ -410,7 +443,7 @@ func (a *API) handleGetJob(w http.ResponseWriter, r *http.Request) {
 	view := toJobView(rec)
 	if terminalStates[rec.State] {
 		path := filepath.Join(a.w.OutboxDir(), rec.JobID+".json")
-		data, err := os.ReadFile(path)
+		data, err := a.readOutbox(path)
 		if err != nil {
 			view.ResultError = fmt.Sprintf("terminalem Job fehlt die Outbox-Datei %s: %v", path, err)
 		} else {
