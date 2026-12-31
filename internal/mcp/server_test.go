@@ -91,11 +91,11 @@ func TestCallUebersetztUndRaehmt(t *testing.T) {
 	var got []string
 	s := NewServer([]string{"--config", "/c.json", "--agent", "hermes"},
 		fakeRun(t, &got, `{"state":"done"}`, 0))
-	msgs := roundtrip(s, `{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"submit","arguments":{"host":"rechner-b","cap":"exec","argv":["/bin/echo","hi"],"wait":true,"timeout":30,"project":"p1"}}}`)
+	msgs := roundtrip(s, `{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"submit","arguments":{"host":"16gb","cap":"exec","argv":["/bin/echo","hi"],"wait":true,"timeout":30,"project":"p1"}}}`)
 	if len(got) != 1 {
 		t.Fatalf("1 CLI-Aufruf erwartet: %v", got)
 	}
-	want := "--config /c.json --agent hermes submit --host rechner-b --cap exec --argv [\"/bin/echo\",\"hi\"] --project p1 --wait --timeout 30"
+	want := "--config /c.json --agent hermes submit --host 16gb --cap exec --argv [\"/bin/echo\",\"hi\"] --project p1 --wait --timeout 30"
 	if got[0] != want {
 		t.Errorf("Argumentuebersetzung:\n got %q\nwant %q", got[0], want)
 	}
@@ -122,7 +122,7 @@ func TestCallExitNichtNullIstIsError(t *testing.T) {
 func TestCallFehlendesPflichtfeldLaut(t *testing.T) {
 	var got []string
 	s := NewServer(nil, fakeRun(t, &got, "", 0))
-	msgs := roundtrip(s, `{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"submit","arguments":{"host":"rechner-b"}}}`)
+	msgs := roundtrip(s, `{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"submit","arguments":{"host":"16gb"}}}`)
 	if len(got) != 0 {
 		t.Fatalf("bei Pflichtfeld-Fehler darf NICHTS ausgefuehrt werden: %v", got)
 	}

@@ -61,7 +61,7 @@ func TestFileGetSchreibtDateiUndVerifiziert(t *testing.T) {
 	e, _ := setupFileEnv(t, "tok-1", inhalt, "")
 	zuel := filepath.Join(e.dir, "geholt.txt")
 
-	code, out, errOut := e.run("get", "--config", e.cfgPath, "--host", "h", "--path", "/home/benutzer/dok.txt", "--out", zuel)
+	code, out, errOut := e.run("get", "--config", e.cfgPath, "--host", "h", "--path", "/home/pott/dok.txt", "--out", zuel)
 	if code != 0 {
 		t.Fatalf("Exit %d, stderr: %s", code, errOut)
 	}

@@ -401,7 +401,7 @@ func (a *API) handleListJobs(w http.ResponseWriter, r *http.Request) {
 
 // outboxGrace ist die Gnadenfrist, die handleGetJob einer terminalen
 // Outbox-Datei gibt, bevor sie "fehlt" meldet. Hintergrund (Fehlerprotokoll
-// 30.12., rechner-a): beenden nagelt den Endzustand per CAS fest, BEVOR
+// 30.12., 16gb): beenden nagelt den Endzustand per CAS fest, BEVOR
 // protokolliere Journal + Outbox schreibt — ein --wait-Poll kann genau in
 // dieses Fenster fallen und sah state=done mit result_error. Der Endzustand
 // ist schon wahr, das Ergebnis nur noch nicht sichtbar; deshalb kurz

@@ -21,9 +21,9 @@ func TestSchtasksArgs(t *testing.T) {
 }
 
 func TestAddAgentArgs(t *testing.T) {
-	got := addAgentArgs(`C:\a\diener.exe`, `C:\a\diener.db`, `C:\a\token`, "rechner-i")
+	got := addAgentArgs(`C:\a\diener.exe`, `C:\a\diener.db`, `C:\a\token`, "klappi")
 	want := []string{`C:\a\diener.exe`, "admin", "add-agent",
-		"--agent-id", "hermes", "--type", "agent", "--host", "rechner-i",
+		"--agent-id", "hermes", "--type", "agent", "--host", "klappi",
 		"--token-file", `C:\a\token`, "-db", `C:\a\diener.db`}
 	eq(t, got, want)
 }

@@ -188,7 +188,7 @@ func TestWaitAfterCancelReturnsKilled(t *testing.T) {
 	}
 }
 
-// TestWaitNonZeroExitIsNoError: Regression (Betriebsbefund rechner-a 22.12.).
+// TestWaitNonZeroExitIsNoError: Regression (Betriebsbefund klapp 22.12.).
 // Ein regulaerer Exit ungleich 0 darf NICHT als Wait-Fehler durchkommen —
 // sonst deutet die caps-Schicht ihn als Capability-Fehler, der Worker
 // schreibt exit=-1 ohne LogPath und stdout_tail ist verloren.

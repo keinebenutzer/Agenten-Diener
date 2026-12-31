@@ -723,8 +723,8 @@ func TestGetJobTimeoutIstTerminalUndTraegtResult(t *testing.T) {
 	}
 }
 
-// TestGetJobWartetAufSpaetOutboxDatei: Fehlerprotokoll 30.12. (rechner-a,
-// Job 01JOBID-PLATZHALTER): state=done, aber result_error "terminalem Job fehlt
+// TestGetJobWartetAufSpaetOutboxDatei: Fehlerprotokoll 30.12. (16gb,
+// Job 01MB3H9V...): state=done, aber result_error "terminalem Job fehlt
 // die Outbox-Datei". Ursache: beenden nagelt den Endzustand per CAS
 // fest, BEVOR protokolliere Journal + Outbox schreibt — ein --wait-Poll
 // des Clients kann genau in dieses Fenster fallen. Der Endzustand ist

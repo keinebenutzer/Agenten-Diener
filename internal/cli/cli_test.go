@@ -338,14 +338,14 @@ func TestFleetTwoServersOneDead(t *testing.T) {
 
 func TestUnknownHostLoudWithKnownList(t *testing.T) {
 	e := newEnv(t)
-	e.writeConfig(map[string]string{"rechner-a": "http://x", "rechner-b": "http://y"})
+	e.writeConfig(map[string]string{"klapp": "http://x", "16gb": "http://y"})
 
-	code, _, errOut := e.run("status", "--host", "rechner-i", "J9", "--config", e.cfgPath)
+	code, _, errOut := e.run("status", "--host", "klappi", "J9", "--config", e.cfgPath)
 
 	if code != 2 {
 		t.Errorf("exit = %d, will 2", code)
 	}
-	if !strings.Contains(errOut, "rechner-i") || !strings.Contains(errOut, "rechner-a") || !strings.Contains(errOut, "rechner-b") {
+	if !strings.Contains(errOut, "klappi") || !strings.Contains(errOut, "klapp") || !strings.Contains(errOut, "16gb") {
 		t.Errorf("stderr fehlt unbekannter Host oder Liste: %q", errOut)
 	}
 }

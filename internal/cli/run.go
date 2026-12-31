@@ -21,7 +21,7 @@ import (
 const usage = `diener-cli — Agenten-Werkzeug fuer die Fleet-Bedienung des Agenten-Dieners
 
 Verbindung: Fleet-Config ~/.diener-cli.json (--config ueberschreibt):
-  {"hosts":{"rechner-a":"http://rechner-a:8471"},"agent":"hermes","token_dir":"~/.agenten-diener-token/"}
+  {"hosts":{"klapp":"http://klapp:8471"},"agent":"hermes","token_dir":"~/.agenten-diener-token/"}
 Token: Datei token_dir/<agent>, gesendet als X-Diener-Token.
 
 Unterbefehle (gemeinsam: --config P, --agent A):

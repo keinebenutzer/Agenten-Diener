@@ -41,7 +41,7 @@ import (
 
 // Version ist die Daemon-Version; sie erscheint im Startbanner und in
 // /health.
-const Version = "0.0.8"
+const Version = "0.0.10"
 
 func main() {
 	// Selbst-Shim fuer das cgroup2-Backend (Task 7): MUSS vor jeder
@@ -143,6 +143,13 @@ func runDaemon(cfg *config.Config) int {
 	defer st.Close()
 	j := journal.New(filepath.Join(base, "journal.jsonl"))
 
+	// GUI-Gates (Phase 2, Task 5): enable_gui ist Opt-In — ohne das
+	// Feld verweigern alle gui_*-Caps beim Validate jeden Job.
+	// gui_failsafe_corner spiegelt die Eck-Ueberwachung (Default AN).
+	caps.SetGUIEnabled(cfg.EnableGUI)
+	caps.SetGUIFailsafeDisabled(!cfg.GUIFailsafeCorner)
+	log.Printf("GUI: enable_gui=%v gui_failsafe_corner=%v", cfg.EnableGUI, cfg.GUIFailsafeCorner)
+
 	reg := registry.New()
 	for _, c := range []*registry.Capability{
 		caps.Exec(),
@@ -154,6 +161,9 @@ func runDaemon(cfg *config.Config) int {
 		caps.JournalQuery(),
 		caps.SelfRestart(),
 		caps.UpdateStage(),
+		caps.GuiScreenshot(),
+		caps.GuiMouse(),
+		caps.GuiKeyboard(),
 	} {
 		if err := reg.Register(c); err != nil {
 			log.Fatalf("FEHLER Registry: %v", err)

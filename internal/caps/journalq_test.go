@@ -44,13 +44,13 @@ func TestJournalQueryReturnsEventsAndSkipped(t *testing.T) {
 	dir := t.TempDir()
 	jpath := filepath.Join(dir, "journal.jsonl")
 	j := journal.New(jpath)
-	if err := j.Append(journal.Event{Kind: "test", ActorID: "agent-eins", Detail: "e1"}); err != nil {
+	if err := j.Append(journal.Event{Kind: "test", ActorID: "pott", Detail: "e1"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := j.Append(journal.Event{Kind: "test", ActorID: "agent-eins", Detail: "e2"}); err != nil {
+	if err := j.Append(journal.Event{Kind: "test", ActorID: "pott", Detail: "e2"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := j.Append(journal.Event{Kind: "test", ActorID: "agent-eins", Detail: "e3"}); err != nil {
+	if err := j.Append(journal.Event{Kind: "test", ActorID: "pott", Detail: "e3"}); err != nil {
 		t.Fatal(err)
 	}
 	// Zwei kaputte Zeilen anhaengen: kein JSON und JSON ohne gueltige Zeit.
@@ -92,19 +92,19 @@ func TestJournalQueryFilters(t *testing.T) {
 	j := journal.New(filepath.Join(dir, "journal.jsonl"))
 	old := time.Now().Add(-2 * time.Hour).Format(time.RFC3339)
 	fresh := time.Now().Format(time.RFC3339)
-	if err := j.Append(journal.Event{Time: old, Kind: "a", ActorID: "agent-eins"}); err != nil {
+	if err := j.Append(journal.Event{Time: old, Kind: "a", ActorID: "pott"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := j.Append(journal.Event{Time: fresh, Kind: "b", ActorID: "anderer"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := j.Append(journal.Event{Time: fresh, Kind: "c", ActorID: "agent-eins"}); err != nil {
+	if err := j.Append(journal.Event{Time: fresh, Kind: "c", ActorID: "pott"}); err != nil {
 		t.Fatal(err)
 	}
 
 	run := journalRunCtx(t, j)
 	// Actor-Filter.
-	res, err := JournalQuery().Handle(json.RawMessage(`{"actor_id":"agent-eins"}`), run)
+	res, err := JournalQuery().Handle(json.RawMessage(`{"actor_id":"pott"}`), run)
 	if err != nil {
 		t.Fatal(err)
 	}

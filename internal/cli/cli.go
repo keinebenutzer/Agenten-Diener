@@ -37,7 +37,7 @@ type Config struct {
 }
 
 // exampleConfig ist das Beispiel im Fehler bei fehlender Config-Datei.
-const exampleConfig = `{"hosts":{"rechner-a":"http://rechner-a:8471"},"agent":"hermes","token_dir":"~/.agenten-diener-token/"}`
+const exampleConfig = `{"hosts":{"klapp":"http://klapp:8471"},"agent":"hermes","token_dir":"~/.agenten-diener-token/"}`
 
 // defaultConfigPath ist der Fleet-Config-Pfad unter $HOME.
 const defaultConfigPath = ".diener-cli.json"

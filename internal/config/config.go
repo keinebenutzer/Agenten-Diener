@@ -42,6 +42,17 @@ type Config struct {
 	// Muss > 0 sein.
 	JobDefaultTimeoutSec int `json:"job_default_timeout_sec"`
 
+	// EnableGUI schaltet die gui_*-Faehigkeiten (gui_screenshot,
+	// gui_mouse, gui_keyboard) frei. Default AUS (Opt-In): ohne das
+	// Feld verweigert Validate jeden gui_*-Job mit "enable_gui ist
+	// aus". Doku-Kopplung: TLS-Empfehlung.
+	EnableGUI bool `json:"enable_gui"`
+	// GUIFailsafeCorner schaltet die Eck-Ueberwachung ab (x <= 2 &&
+	// y <= 2 => laufende Maus-/Keyboard-Aktion wird 'interrupted').
+	// Default AN — nur Headless-Testrechner ohne physische Maus
+	// brauchen es aus.
+	GUIFailsafeCorner bool `json:"gui_failsafe_corner"`
+
 	// PortSource nennt, woher der effektive Port stammt: "variable"
 	// (DIENER_PORT), "config" (config.json) oder "default" (8471).
 	// Reine Laufzeitinfo, kein JSON-Feld.
@@ -60,6 +71,8 @@ type fileConfig struct {
 	DropWindowSec        *int      `json:"drop_window_sec"`
 	MaxDropBytes         *int      `json:"max_drop_bytes"`
 	JobDefaultTimeoutSec *int      `json:"job_default_timeout_sec"`
+	EnableGUI            *bool     `json:"enable_gui"`
+	GUIFailsafeCorner    *bool     `json:"gui_failsafe_corner"`
 	TLS                  *fileTLS  `json:"tls"`
 }
 
@@ -79,6 +92,12 @@ const (
 	defaultDropWindowSec     = 900
 	defaultMaxDropBytes      = 1048576
 	defaultJobDefaultTimeout = 3600
+
+	// GUI-Defaults (Phase 2): enable_gui ist Opt-In (AUS),
+	// gui_failsafe_corner ist an (Eck-Ueberwachung nur bei
+	// Headless-Testrechnern abschaltbar).
+	defaultEnableGUI         = false
+	defaultGUIFailsafeCorner = true
 )
 
 // validBackends sind die erlaubten Supervisor-Backends. Kein stiller
@@ -106,6 +125,10 @@ func Load(path string) (*Config, error) {
 		DropWindowSec:        defaultDropWindowSec,
 		MaxDropBytes:         defaultMaxDropBytes,
 		JobDefaultTimeoutSec: defaultJobDefaultTimeout,
+		// enable_gui: Opt-In (Default AUS). gui_failsafe_corner:
+		// Default AN (Eck-Ueberwachung nur bei Headless abschaltbar).
+		EnableGUI:         defaultEnableGUI,
+		GUIFailsafeCorner: defaultGUIFailsafeCorner,
 	}
 
 	// Home: explizit oder aus der Umgebung.
@@ -162,6 +185,12 @@ func Load(path string) (*Config, error) {
 	}
 	if file.JobDefaultTimeoutSec != nil {
 		cfg.JobDefaultTimeoutSec = *file.JobDefaultTimeoutSec
+	}
+	if file.EnableGUI != nil {
+		cfg.EnableGUI = *file.EnableGUI
+	}
+	if file.GUIFailsafeCorner != nil {
+		cfg.GUIFailsafeCorner = *file.GUIFailsafeCorner
 	}
 
 	// TLS (Addon): Feld fehlt oder null -> nil (HTTP wie bisher). Ein
